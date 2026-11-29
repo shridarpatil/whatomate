@@ -26,6 +26,7 @@ import {
 } from '@/lib/icons'
 import { templateTone, humanize } from '@/lib/status'
 import { getErrorMessage } from '@/lib/api-utils'
+import { replaceVariablesWithSamples } from '@/lib/templatePreview'
 import { getQualityBadgeVariant, getQualityRatingLabel } from '@/lib/utils'
 
 interface WhatsAppAccount {
@@ -580,25 +581,8 @@ async function confirmPublish() {
   }
 }
 
-// Replace template variables with sample values for preview
-function replaceVariablesWithSamples(text: string, component: string): string {
-  if (!text) return text
-  const samples = form.value.sample_values || []
-  return text.replace(/\{\{([^}]+)\}\}/g, (_match, varName: string) => {
-    const trimmed = varName.trim()
-    const isPositional = /^\d+$/.test(trimmed)
-    const index = isPositional ? parseInt(trimmed) : 0
-    const sv = samples.find((s: any) => {
-      if (s.component !== component) return false
-      if (isPositional) return s.index === index
-      return s.param_name === trimmed || s.index === index
-    })
-    return sv?.value || `[${trimmed}]`
-  })
-}
-
-const previewBody = computed(() => replaceVariablesWithSamples(form.value.body_content, 'body'))
-const previewHeader = computed(() => replaceVariablesWithSamples(form.value.header_content, 'header'))
+const previewBody = computed(() => replaceVariablesWithSamples(form.value.body_content, 'body', form.value.sample_values))
+const previewHeader = computed(() => replaceVariablesWithSamples(form.value.header_content, 'header', form.value.sample_values))
 
 async function loadFlows() {
   try {
