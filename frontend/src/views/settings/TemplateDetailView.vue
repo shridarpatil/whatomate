@@ -26,6 +26,7 @@ import {
 } from '@/lib/icons'
 import { templateTone, humanize } from '@/lib/status'
 import { getErrorMessage } from '@/lib/api-utils'
+import { replaceVariablesWithSamples } from '@/lib/templatePreview'
 import { getQualityBadgeVariant, getQualityRatingLabel } from '@/lib/utils'
 
 interface WhatsAppAccount {
@@ -180,11 +181,19 @@ const headerVariables = computed(() => {
   return matches.map(m => m.replace(/\{\{|\}\}/g, '').trim())
 })
 
+type TemplateVariable = { component: string; name: string; label: string }
+
+const isPositionalVar = (name: string) => /^\d+$/.test(name)
+
+// One entry per variable, even when it appears more than once in the text.
 const allVariables = computed(() => {
-  const vars: { component: string; name: string; label: string; index: number }[] = []
+  const vars: TemplateVariable[] = []
   const wrap = (v: string) => '\u007B\u007B' + v + '\u007D\u007D'
-  headerVariables.value.forEach((v, i) => vars.push({ component: 'header', name: v, label: wrap(v), index: i + 1 }))
-  bodyVariables.value.forEach((v, i) => vars.push({ component: 'body', name: v, label: wrap(v), index: i + 1 }))
+  const add = (component: string, names: string[]) => {
+    for (const name of new Set(names)) vars.push({ component, name, label: wrap(name) })
+  }
+  add('header', headerVariables.value)
+  add('body', bodyVariables.value)
   return vars
 })
 
@@ -220,30 +229,48 @@ const hasTooManyHeaderVariables = computed(() => {
   return new Set(headerVariables.value).size > 1
 })
 
-// Build sample_values array from form inputs
-function getSampleValueForVar(component: string, index: number): string {
-  const sv = form.value.sample_values.find(
-    (s: any) => s.component === component && s.index === index
-  )
-  return sv?.value || ''
+// sample_values holds one entry per variable, in the shapes the backend reads
+// (pkg/whatsapp/template.go): {component, index: n, value} for {{n}}, and
+// {component, param_name, value} for a named variable.
+function sampleMatchesVar(s: any, v: TemplateVariable): boolean {
+  if (s.component !== v.component) return false
+  return isPositionalVar(v.name)
+    ? !s.param_name && s.index === parseInt(v.name)
+    : s.param_name === v.name
 }
 
-function setSampleValueForVar(component: string, index: number, value: string) {
-  const existing = form.value.sample_values.findIndex(
-    (s: any) => s.component === component && s.index === index
-  )
-  if (existing >= 0) {
-    form.value.sample_values[existing].value = value
-  } else {
-    form.value.sample_values.push({ component, index, value })
-  }
+function newSampleForVar(v: TemplateVariable, value: string) {
+  return isPositionalVar(v.name)
+    ? { component: v.component, index: parseInt(v.name), value }
+    : { component: v.component, param_name: v.name, value }
 }
 
-// Sync sample_values when variables change — remove stale entries
+function getSampleValueForVar(v: TemplateVariable): string {
+  return form.value.sample_values.find((s: any) => sampleMatchesVar(s, v))?.value || ''
+}
+
+function setSampleValueForVar(v: TemplateVariable, value: string) {
+  const existing = form.value.sample_values.find((s: any) => sampleMatchesVar(s, v))
+  if (existing) existing.value = value
+  else form.value.sample_values.push(newSampleForVar(v, value))
+}
+
+// Sync sample_values when variables change: drop empty and stale entries, and
+// give older named samples that only carry an index (the n-th variable in the
+// text) their param_name.
 watch(allVariables, (vars) => {
-  form.value.sample_values = form.value.sample_values.filter((sv: any) =>
-    vars.some(v => v.component === sv.component && v.index === sv.index)
-  )
+  const textVars: Record<string, string[]> = { header: headerVariables.value, body: bodyVariables.value }
+  const kept: any[] = []
+  for (const s of form.value.sample_values) {
+    if (!s.value) continue
+    const legacyName = s.param_name ? undefined : textVars[s.component]?.[s.index - 1]
+    const v = legacyName && !isPositionalVar(legacyName)
+      ? vars.find(v => v.component === s.component && v.name === legacyName)
+      : vars.find(v => sampleMatchesVar(s, v))
+    if (!v || kept.some(k => sampleMatchesVar(k, v))) continue
+    kept.push(newSampleForVar(v, s.value))
+  }
+  form.value.sample_values = kept
 })
 
 const buttonTypes = [
@@ -580,25 +607,8 @@ async function confirmPublish() {
   }
 }
 
-// Replace template variables with sample values for preview
-function replaceVariablesWithSamples(text: string, component: string): string {
-  if (!text) return text
-  const samples = form.value.sample_values || []
-  return text.replace(/\{\{([^}]+)\}\}/g, (_match, varName: string) => {
-    const trimmed = varName.trim()
-    const isPositional = /^\d+$/.test(trimmed)
-    const index = isPositional ? parseInt(trimmed) : 0
-    const sv = samples.find((s: any) => {
-      if (s.component !== component) return false
-      if (isPositional) return s.index === index
-      return s.param_name === trimmed || s.index === index
-    })
-    return sv?.value || `[${trimmed}]`
-  })
-}
-
-const previewBody = computed(() => replaceVariablesWithSamples(form.value.body_content, 'body'))
-const previewHeader = computed(() => replaceVariablesWithSamples(form.value.header_content, 'header'))
+const previewBody = computed(() => replaceVariablesWithSamples(form.value.body_content, 'body', form.value.sample_values))
+const previewHeader = computed(() => replaceVariablesWithSamples(form.value.header_content, 'header', form.value.sample_values))
 
 async function loadFlows() {
   try {
@@ -920,15 +930,15 @@ onMounted(async () => {
             <strong>{{ $t('templates.sampleValues', 'Sample Values for Variables') }}</strong>
             <p class="text-light">{{ $t('templates.sampleValuesHint', 'Provide example values for your variables. This helps Meta review and approve your template faster.') }}</p>
           </div>
-          <div v-for="v in allVariables" :key="`${v.component}-${v.index}`" class="hstack gap-2">
+          <div v-for="v in allVariables" :key="`${v.component}-${v.name}`" class="hstack gap-2">
             <code>{{ v.component }}:{{ v.label }}</code>
             <input
               class="flex-1"
-              :value="getSampleValueForVar(v.component, v.index)"
+              :value="getSampleValueForVar(v)"
               :placeholder="$t('templates.sampleValuePlaceholder', 'e.g. John Doe')"
               :aria-label="`${v.component}:${v.label}`"
               :disabled="!canWrite || !isEditable"
-              @input="setSampleValueForVar(v.component, v.index, ($event.target as HTMLInputElement).value)"
+              @input="setSampleValueForVar(v, ($event.target as HTMLInputElement).value)"
             />
           </div>
         </div>
