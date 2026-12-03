@@ -43,6 +43,10 @@ interface Template {
   created_at: string
   updated_at: string
   quality_rating?: string
+  previous_category?: string
+  category_changed_at?: string
+  pending_category?: string
+  pending_category_at?: string
 }
 
 const organizationsStore = useOrganizationsStore()
@@ -375,6 +379,13 @@ function getHeaderIcon(type: string) {
                   <Badge :class="getCategoryBadgeClass(template.category)" class="text-xs">
                     {{ template.category }}
                   </Badge>
+                  <p v-if="template.pending_category" class="mt-1 text-xs font-medium text-destructive">
+                    {{ t('templates.categoryChanging', { category: template.pending_category }) }}
+                    <span v-if="template.pending_category_at">({{ new Date(template.pending_category_at).toLocaleString() }})</span>
+                  </p>
+                  <p v-else-if="template.previous_category && template.previous_category !== template.category" class="mt-1 text-xs font-medium text-destructive">
+                    {{ t('templates.categoryChangedFrom', { category: template.previous_category }) }}
+                  </p>
                 </template>
                 <template #cell-status="{ item: template }">
                   <Badge :class="getStatusBadgeClass(template.status)" class="text-xs">

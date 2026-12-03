@@ -431,6 +431,12 @@ type Template struct {
 	Buttons         JSONBArray `gorm:"type:jsonb;default:'[]'" json:"buttons"`
 	SampleValues    JSONBArray `gorm:"type:jsonb;default:'[]'" json:"sample_values"`
 
+	// Set when Meta recategorises the template (webhook or sync)
+	PreviousCategory  string     `gorm:"size:50" json:"previous_category"`
+	CategoryChangedAt *time.Time `json:"category_changed_at,omitempty"`
+	PendingCategory   string     `gorm:"size:50" json:"pending_category"`
+	PendingCategoryAt *time.Time `json:"pending_category_at,omitempty"`
+
 	// Authentication template fields
 	AddSecurityRecommendation bool `gorm:"default:false" json:"add_security_recommendation"`
 	CodeExpirationMinutes     int  `gorm:"default:0" json:"code_expiration_minutes"`

@@ -78,6 +78,10 @@ interface Template {
   created_at: string
   updated_at: string
   quality_rating?: string
+  previous_category?: string
+  category_changed_at?: string
+  pending_category?: string
+  pending_category_at?: string
 }
 
 const route = useRoute()
@@ -699,6 +703,12 @@ onMounted(async () => {
             <CardTitle class="text-sm font-medium">{{ $t('templates.details', 'Details') }}</CardTitle>
             <Badge v-if="!isNew && template?.status" :variant="statusVariant">
               {{ template.status }}
+            </Badge>
+            <Badge v-if="!isNew && template?.pending_category" variant="destructive">
+              {{ $t('templates.categoryChanging', { category: template.pending_category }) }}
+            </Badge>
+            <Badge v-else-if="!isNew && template?.previous_category && template.previous_category !== template.category" variant="destructive">
+              {{ $t('templates.categoryChangedFrom', { category: template.previous_category }) }}
             </Badge>
             <Badge v-if="!isNew && template?.quality_rating" :class="getQualityBadgeClass(template.quality_rating)">
               {{ getQualityRatingLabel(template.quality_rating, t) }}

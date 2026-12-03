@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/shridarpatil/whatomate/internal/models"
@@ -34,27 +35,31 @@ type TemplateRequest struct {
 
 // TemplateResponse represents the response for a template
 type TemplateResponse struct {
-	ID                        uuid.UUID `json:"id"`
-	WhatsAppAccount           string    `json:"whatsapp_account"` // WhatsApp account name
-	MetaTemplateID            string    `json:"meta_template_id"`
-	Name                      string    `json:"name"`
-	DisplayName               string    `json:"display_name"`
-	Language                  string    `json:"language"`
-	Category                  string    `json:"category"`
-	Status                    string    `json:"status"`
-	HeaderType                string    `json:"header_type"`
-	HeaderContent             string    `json:"header_content"`
-	BodyContent               string    `json:"body_content"`
-	FooterContent             string    `json:"footer_content"`
-	Buttons                   []any     `json:"buttons"`
-	SampleValues              []any     `json:"sample_values"`
-	AddSecurityRecommendation bool      `json:"add_security_recommendation"`
-	CodeExpirationMinutes     int       `json:"code_expiration_minutes"`
-	QualityRating             string    `json:"quality_rating"`
-	CreatedByName             string    `json:"created_by_name,omitempty"`
-	UpdatedByName             string    `json:"updated_by_name,omitempty"`
-	CreatedAt                 string    `json:"created_at"`
-	UpdatedAt                 string    `json:"updated_at"`
+	ID                        uuid.UUID  `json:"id"`
+	WhatsAppAccount           string     `json:"whatsapp_account"` // WhatsApp account name
+	MetaTemplateID            string     `json:"meta_template_id"`
+	Name                      string     `json:"name"`
+	DisplayName               string     `json:"display_name"`
+	Language                  string     `json:"language"`
+	Category                  string     `json:"category"`
+	Status                    string     `json:"status"`
+	HeaderType                string     `json:"header_type"`
+	HeaderContent             string     `json:"header_content"`
+	BodyContent               string     `json:"body_content"`
+	FooterContent             string     `json:"footer_content"`
+	Buttons                   []any      `json:"buttons"`
+	SampleValues              []any      `json:"sample_values"`
+	AddSecurityRecommendation bool       `json:"add_security_recommendation"`
+	CodeExpirationMinutes     int        `json:"code_expiration_minutes"`
+	QualityRating             string     `json:"quality_rating"`
+	PreviousCategory          string     `json:"previous_category,omitempty"`
+	CategoryChangedAt         *time.Time `json:"category_changed_at,omitempty"`
+	PendingCategory           string     `json:"pending_category,omitempty"`
+	PendingCategoryAt         *time.Time `json:"pending_category_at,omitempty"`
+	CreatedByName             string     `json:"created_by_name,omitempty"`
+	UpdatedByName             string     `json:"updated_by_name,omitempty"`
+	CreatedAt                 string     `json:"created_at"`
+	UpdatedAt                 string     `json:"updated_at"`
 }
 
 // ListTemplates returns all templates for the organization
@@ -555,6 +560,9 @@ func (a *App) SyncTemplates(r *fastglue.Request) error {
 			if template.QualityRating != "" {
 				updates["quality_rating"] = template.QualityRating
 			}
+			for column, value := range categorySyncUpdates(existing, template.Category) {
+				updates[column] = value
+			}
 			a.DB.Unscoped().Model(&template).Updates(updates)
 		} else {
 			// Create new
@@ -598,6 +606,10 @@ func templateToResponse(t models.Template) TemplateResponse {
 		Category:                  t.Category,
 		Status:                    t.Status,
 		QualityRating:             t.QualityRating,
+		PreviousCategory:          t.PreviousCategory,
+		CategoryChangedAt:         t.CategoryChangedAt,
+		PendingCategory:           t.PendingCategory,
+		PendingCategoryAt:         t.PendingCategoryAt,
 		HeaderType:                t.HeaderType,
 		HeaderContent:             t.HeaderContent,
 		BodyContent:               t.BodyContent,

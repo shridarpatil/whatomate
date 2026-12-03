@@ -105,6 +105,11 @@ type WebhookPayload struct {
 				MessageTemplateName     string `json:"message_template_name,omitempty"`
 				MessageTemplateLanguage string `json:"message_template_language,omitempty"`
 				Reason                  string `json:"reason,omitempty"`
+				// Template category fields (when field == "template_category_update")
+				PreviousCategory        string `json:"previous_category,omitempty"`
+				NewCategory             string `json:"new_category,omitempty"`
+				CorrectCategory         string `json:"correct_category,omitempty"`
+				CategoryUpdateTimestamp int64  `json:"category_update_timestamp,omitempty"`
 				Contacts                []struct {
 					Profile struct {
 						Name     string `json:"name"`
@@ -205,6 +210,14 @@ func (a *App) WebhookHandler(r *fastglue.Request) error {
 					"waba_id", entry.ID,
 				)
 				go a.processTemplateStatusUpdate(entry.ID, change.Value.Event, change.Value.MessageTemplateName, change.Value.MessageTemplateLanguage, change.Value.Reason)
+				continue
+			}
+
+			// Handle Meta moving a template to another category (e.g. Utility to Marketing)
+			if change.Field == "template_category_update" {
+				v := change.Value
+				go a.processTemplateCategoryUpdate(entry.ID, v.MessageTemplateName, v.MessageTemplateLanguage,
+					v.PreviousCategory, v.NewCategory, v.CorrectCategory, v.CategoryUpdateTimestamp)
 				continue
 			}
 
