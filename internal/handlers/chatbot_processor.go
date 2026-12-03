@@ -133,6 +133,18 @@ type IncomingTextMessage struct {
 	} `json:"contacts,omitempty"`
 }
 
+// storeContactBSUID saves the contact's BSUID when it is provided and changed.
+func (a *App) storeContactBSUID(contact *models.Contact, bsuid string) {
+	if bsuid == "" || contact.BSUID == bsuid {
+		return
+	}
+	if err := a.DB.Model(contact).Update("bs_uid", bsuid).Error; err != nil {
+		a.Log.Error("Failed to store contact BSUID", "error", err, "contact_id", contact.ID)
+		return
+	}
+	contact.BSUID = bsuid
+}
+
 // processIncomingMessageFull processes incoming WhatsApp messages with chatbot logic
 func (a *App) processIncomingMessageFull(phoneNumberID string, msg IncomingTextMessage, profileName string) {
 	a.Log.Info("Processing incoming message",
@@ -162,11 +174,7 @@ func (a *App) processIncomingMessageFull(phoneNumberID string, msg IncomingTextM
 		return
 	}
 
-	// Store BSUID if provided and not already set
-	if msg.FromUserID != "" && contact.BSUID != msg.FromUserID {
-		a.DB.Model(contact).Update("bsuid", msg.FromUserID)
-		contact.BSUID = msg.FromUserID
-	}
+	a.storeContactBSUID(contact, msg.FromUserID)
 
 	// Dispatch webhook if new contact was created
 	if isNewContact {
@@ -1615,14 +1623,18 @@ func (a *App) saveIncomingMessage(account *models.WhatsAppAccount, contact *mode
 
 	// Dispatch webhook for incoming message
 	a.DispatchWebhook(account.OrganizationID, models.WebhookEventMessageIncoming, MessageEventData{
-		MessageID:       message.ID.String(),
-		ContactID:       contact.ID.String(),
-		ContactPhone:    contact.PhoneNumber,
-		ContactName:     contact.ProfileName,
-		MessageType:     models.MessageType(msgType),
-		Content:         content,
-		WhatsAppAccount: account.Name,
-		Direction:       models.DirectionIncoming,
+		MessageID:        message.ID.String(),
+		ContactID:        contact.ID.String(),
+		ContactPhone:     contact.PhoneNumber,
+		ContactName:      contact.ProfileName,
+		MessageType:      models.MessageType(msgType),
+		Content:          content,
+		MediaURL:         messageMediaURL(&message),
+		MediaMimeType:    message.MediaMimeType,
+		MediaFilename:    message.MediaFilename,
+		ReplyToMessageID: replyToMessageIDString(&message),
+		WhatsAppAccount:  account.Name,
+		Direction:        models.DirectionIncoming,
 	})
 }
 
@@ -1673,4 +1685,12 @@ func (a *App) isWithinBusinessHours(businessHours models.JSONBArray) bool {
 
 	// If no matching day found, assume outside business hours
 	return false
+}
+
+// replyToMessageIDString renders a message's reply target for webhook payloads.
+func replyToMessageIDString(m *models.Message) string {
+	if m == nil || m.ReplyToMessageID == nil {
+		return ""
+	}
+	return m.ReplyToMessageID.String()
 }

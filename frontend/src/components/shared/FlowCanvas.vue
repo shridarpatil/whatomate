@@ -4,6 +4,10 @@ import type { Node, Edge, NodeMouseEvent, Connection, EdgeMouseEvent } from '@vu
 import { Background } from '@vue-flow/background'
 import { Controls } from '@vue-flow/controls'
 import { MiniMap } from '@vue-flow/minimap'
+import '@vue-flow/core/dist/style.css'
+import '@vue-flow/core/dist/theme-default.css'
+import '@vue-flow/controls/dist/style.css'
+import '@vue-flow/minimap/dist/style.css'
 
 withDefaults(
   defineProps<{
@@ -35,7 +39,7 @@ defineEmits<{
 </script>
 
 <template>
-  <div class="flow-canvas h-full relative">
+  <div class="h-full relative">
     <VueFlow
       :nodes="nodes"
       :edges="edges"
@@ -66,38 +70,20 @@ defineEmits<{
       @edges-change="$emit('edges-change', $event)"
     >
       <Background
-        pattern-color="hsl(var(--muted-foreground) / 0.15)"
+        pattern-color="var(--border)"
         :gap="20"
         :size="1"
         variant="dots"
       />
       <Controls :position="controlsPosition as any" />
-      <MiniMap />
+      <!-- Minimap in theme colours (fill/mask take CSS variables). -->
+      <MiniMap
+        node-color="var(--muted)"
+        node-stroke-color="var(--input)"
+        :node-border-radius="4"
+        mask-color="color-mix(in oklab, var(--foreground) 6%, transparent)"
+      />
       <slot />
     </VueFlow>
   </div>
 </template>
-
-<style>
-@import '@vue-flow/core/dist/style.css';
-@import '@vue-flow/core/dist/theme-default.css';
-@import '@vue-flow/controls/dist/style.css';
-@import '@vue-flow/minimap/dist/style.css';
-
-.vue-flow__edge-textbg {
-  fill: transparent;
-}
-
-.selected-node {
-  outline: none;
-  border-radius: 0.5rem;
-  box-shadow:
-    0 0 0 2px hsl(var(--background)),
-    0 0 0 4px hsl(var(--primary)),
-    0 0 16px hsl(var(--primary) / 0.35);
-}
-
-.selected-node .base-node {
-  border-color: hsl(var(--primary));
-}
-</style>

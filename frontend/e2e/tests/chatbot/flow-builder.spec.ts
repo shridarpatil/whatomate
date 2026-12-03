@@ -18,7 +18,7 @@ test.describe('Chatbot Flow Builder - Palette', () => {
 
   test('palette shows the action-node tiles', async () => {
     await expect(builder.paletteToolbar).toBeVisible()
-    for (const label of ['Text', 'Buttons', 'API', 'Transfer', 'Condition', 'Timing', 'End']) {
+    for (const label of ['Message', 'Buttons', 'API call', 'Transfer', 'Condition', 'Business hours', 'End']) {
       await expect(builder.paletteToolbar.getByRole('button', { name: label, exact: true })).toBeVisible()
     }
   })
@@ -38,7 +38,7 @@ test.describe('Chatbot Flow Builder - Text node', () => {
     await loginAsAdmin(page)
     builder = new ChatbotFlowBuilderPage(page)
     await builder.gotoNew()
-    await builder.addNode('Text')
+    await builder.addNode('Message')
   })
 
   test('shows the message textarea in the right panel', async () => {
@@ -145,19 +145,21 @@ test.describe('Chatbot Flow Builder - Other node types', () => {
     await builder.gotoNew()
   })
 
+  // These labels are static text in the template ("\n  Method\n  <select>"), which Vue condenses
+  // to a leading space, so getByLabel(/^Method/) never matches. Match the control's accessible name.
   test('API node exposes method + URL fields', async () => {
-    await builder.addNode('API')
-    await expect(builder.page.getByText(/^Method$/i).first()).toBeVisible()
-    await expect(builder.page.getByText(/^URL$/i).first()).toBeVisible()
+    await builder.addNode('API call')
+    await expect(builder.page.getByRole('combobox', { name: 'Method', exact: true })).toBeVisible()
+    await expect(builder.page.getByRole('textbox', { name: 'URL', exact: true })).toBeVisible()
   })
 
   test('Transfer node exposes a team selector', async () => {
     await builder.addNode('Transfer')
-    await expect(builder.page.getByText(/^Team$/i).first()).toBeVisible()
+    await expect(builder.page.getByRole('combobox', { name: 'Team', exact: true })).toBeVisible()
   })
 
   test('Condition node exposes the expression textarea', async () => {
     await builder.addNode('Condition')
-    await expect(builder.page.getByText(/^Expression$/i).first()).toBeVisible()
+    await expect(builder.page.getByRole('textbox', { name: /^Expression/ })).toBeVisible()
   })
 })

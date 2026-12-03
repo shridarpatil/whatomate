@@ -51,7 +51,7 @@ type MessageResponse struct {
 	Direction        models.Direction     `json:"direction"`
 	MessageType      models.MessageType   `json:"message_type"`
 	Content          any                  `json:"content"`
-	MediaURL         string               `json:"media_url,omitempty"`
+	MediaURL         string               `json:"media_url,omitempty"` // base-path-relative path to the media endpoint, not the storage path
 	MediaMimeType    string               `json:"media_mime_type,omitempty"`
 	MediaFilename    string               `json:"media_filename,omitempty"`
 	InteractiveData  models.JSONB         `json:"interactive_data,omitempty"`
@@ -94,6 +94,8 @@ func (a *App) ListContacts(r *fastglue.Request) error {
 	pg := parsePagination(r)
 	search := string(r.RequestCtx.QueryArgs().Peek("search"))
 	tagsParam := string(r.RequestCtx.QueryArgs().Peek("tags"))
+	// assigned=me: contacts assigned to the caller; assigned=none: unassigned contacts.
+	assigned := string(r.RequestCtx.QueryArgs().Peek("assigned"))
 
 	var contacts []models.Contact
 	query := a.ScopeToOrg(a.DB, userID, orgID)
@@ -101,6 +103,13 @@ func (a *App) ListContacts(r *fastglue.Request) error {
 	// Users without contacts:read permission can only see contacts assigned to them
 	// or contacts with an active chat transfer to them
 	query = a.scopeAssignedContact(query, userID, orgID)
+
+	switch assigned {
+	case "me":
+		query = query.Where("assigned_user_id = ?", userID)
+	case "none":
+		query = query.Where("assigned_user_id IS NULL")
+	}
 
 	if search != "" {
 		// Limit search string length to prevent abuse
@@ -147,15 +156,11 @@ func (a *App) ListContacts(r *fastglue.Request) error {
 	// Check if phone masking is enabled
 	shouldMask := a.ShouldMaskPhoneNumbers(orgID)
 
+	unreadCounts := a.unreadCountsByContact(contacts)
+
 	// Convert to response format
 	response := make([]ContactResponse, len(contacts))
 	for i, c := range contacts {
-		// Count unread messages
-		var unreadCount int64
-		a.DB.Model(&models.Message{}).
-			Where("contact_id = ? AND direction = ? AND status != ?", c.ID, models.DirectionIncoming, models.MessageStatusRead).
-			Count(&unreadCount)
-
 		tags := []string{}
 		if c.Tags != nil {
 			for _, t := range c.Tags {
@@ -184,7 +189,7 @@ func (a *App) ListContacts(r *fastglue.Request) error {
 			Metadata:           c.Metadata,
 			LastMessageAt:      c.LastMessageAt,
 			LastMessagePreview: c.LastMessagePreview,
-			UnreadCount:        int(unreadCount),
+			UnreadCount:        int(unreadCounts[c.ID]),
 			AssignedUserID:     c.AssignedUserID,
 			WhatsAppAccount:    c.WhatsAppAccount,
 			LastInboundAt:      c.LastInboundAt,
@@ -196,6 +201,38 @@ func (a *App) ListContacts(r *fastglue.Request) error {
 	}
 
 	return r.SendEnvelope(listEnvelope("contacts", response, total, pg))
+}
+
+// unreadCountsByContact returns unread incoming message counts for a page of
+// contacts in one grouped query. Contacts with no unread messages are absent (0).
+func (a *App) unreadCountsByContact(contacts []models.Contact) map[uuid.UUID]int64 {
+	counts := make(map[uuid.UUID]int64, len(contacts))
+	if len(contacts) == 0 {
+		return counts
+	}
+	ids := make([]uuid.UUID, len(contacts))
+	for i := range contacts {
+		ids[i] = contacts[i].ID
+	}
+
+	var rows []struct {
+		ContactID uuid.UUID
+		Count     int64
+	}
+	if err := a.DB.Model(&models.Message{}).
+		Select("contact_id, COUNT(*) AS count").
+		Where("contact_id IN ?", ids).
+		// Literals, not bind params, so cached generic plans still match idx_messages_contact_unread.
+		Where("direction = 'incoming' AND status <> 'read'").
+		Group("contact_id").
+		Scan(&rows).Error; err != nil {
+		a.Log.Error("Failed to count unread messages", "error", err)
+		return counts
+	}
+	for _, row := range rows {
+		counts[row.ContactID] = row.Count
+	}
+	return counts
 }
 
 // scopeAssignedContact narrows a contact query for users who lack the
@@ -388,7 +425,7 @@ func (a *App) buildMessagesResponse(messages []models.Message) []MessageResponse
 			Direction:       m.Direction,
 			MessageType:     m.MessageType,
 			Content:         content,
-			MediaURL:        m.MediaURL,
+			MediaURL:        messageMediaURL(&m),
 			MediaMimeType:   m.MediaMimeType,
 			MediaFilename:   m.MediaFilename,
 			InteractiveData: m.InteractiveData,
@@ -866,7 +903,7 @@ func (a *App) SendMediaMessage(r *fastglue.Request) error {
 		Direction:       message.Direction,
 		MessageType:     message.MessageType,
 		Content:         map[string]string{"body": message.Content},
-		MediaURL:        message.MediaURL,
+		MediaURL:        messageMediaURL(message),
 		MediaMimeType:   message.MediaMimeType,
 		MediaFilename:   message.MediaFilename,
 		Status:          message.Status,
@@ -1134,7 +1171,7 @@ func (a *App) AssignContact(r *fastglue.Request) error {
 	// If assigning to a user, verify they exist in the same org
 	if req.UserID != nil {
 		var user models.User
-		if err := a.DB.Where("id = ? AND organization_id = ?", req.UserID, orgID).First(&user).Error; err != nil {
+		if err := models.ActiveUsersInOrganization(a.DB, orgID).Where("id = ?", req.UserID).First(&user).Error; err != nil {
 			return r.SendErrorEnvelope(fasthttp.StatusBadRequest, "User not found", nil, "")
 		}
 	}
@@ -1485,7 +1522,7 @@ func (a *App) UpdateContact(r *fastglue.Request) error {
 		updates["assigned_user_id"] = nil
 	} else if req.AssignedUserID != nil {
 		var user models.User
-		if err := a.DB.Where("id = ? AND organization_id = ?", req.AssignedUserID, orgID).First(&user).Error; err != nil {
+		if err := models.ActiveUsersInOrganization(a.DB, orgID).Where("id = ?", req.AssignedUserID).First(&user).Error; err != nil {
 			return r.SendErrorEnvelope(fasthttp.StatusBadRequest, "Assigned user not found", nil, "")
 		}
 		updates["assigned_user_id"] = req.AssignedUserID

@@ -1,5 +1,6 @@
 import { Page, Locator, expect } from '@playwright/test'
 import { BasePage } from './BasePage'
+import { selectOptionMatching } from '../helpers/select'
 
 /**
  * Base class for settings pages that use cards/grid layout
@@ -15,12 +16,12 @@ export class CardGridPage extends BasePage {
   constructor(page: Page, options: { headingText: string; addButtonText: string }) {
     super(page)
     // Use first() to handle multiple headings (PageHeader + CardTitle)
-    this.heading = page.locator('h1').filter({ hasText: options.headingText }).first()
+    this.heading = page.locator('h1').filter({ hasText: new RegExp(options.headingText, 'i') }).first()
     this.addButton = page.getByRole('button', { name: new RegExp(options.addButtonText, 'i') }).first()
     this.searchInput = page.locator('input[placeholder*="Search"]')
-    this.categoryFilter = page.locator('button[role="combobox"]').first()
-    this.dialog = page.locator('[role="dialog"][data-state="open"]')
-    this.alertDialog = page.locator('[role="alertdialog"]')
+    this.categoryFilter = page.locator('main').locator('select').first()
+    this.dialog = page.locator('dialog[open]')
+    this.alertDialog = page.getByRole('alertdialog')
   }
 
   async openCreateDialog() {
@@ -34,8 +35,7 @@ export class CardGridPage extends BasePage {
   }
 
   async filterByCategory(category: string) {
-    await this.categoryFilter.click()
-    await this.page.locator('[role="option"]').filter({ hasText: category }).click()
+    await this.categoryFilter.selectOption({ label: category })
     await this.page.waitForLoadState('networkidle')
   }
 
@@ -49,7 +49,7 @@ export class CardGridPage extends BasePage {
   }
 
   getDialogCombobox(): Locator {
-    return this.dialog.locator('button[role="combobox"]')
+    return this.dialog.locator('button[aria-haspopup="listbox"]')
   }
 
   async submitDialog(buttonText = 'Create') {
@@ -85,18 +85,9 @@ export class CardGridPage extends BasePage {
 
   // Toast helpers
   async expectToast(text: string | RegExp) {
-    const toast = this.page.locator('[data-sonner-toast]').filter({ hasText: text })
+    const toast = this.page.locator('.toast-container output').filter({ hasText: text })
     await expect(toast).toBeVisible({ timeout: 5000 })
     return toast
-  }
-
-  async dismissToast(text?: string | RegExp) {
-    const toast = text
-      ? this.page.locator('[data-sonner-toast]').filter({ hasText: text })
-      : this.page.locator('[data-sonner-toast]').first()
-    if (await toast.isVisible()) {
-      await toast.click()
-    }
   }
 
   // Assertions
@@ -127,12 +118,12 @@ export class TableSettingsPage extends BasePage {
   constructor(page: Page, options: { headingText: string; addButtonText: string }) {
     super(page)
     // Use first() to handle multiple headings and buttons (PageHeader + CardTitle + empty state)
-    this.heading = page.locator('h1').filter({ hasText: options.headingText }).first()
+    this.heading = page.locator('h1').filter({ hasText: new RegExp(options.headingText, 'i') }).first()
     this.addButton = page.getByRole('button', { name: new RegExp(options.addButtonText, 'i') }).first()
     this.searchInput = page.locator('input[placeholder*="Search"]')
     this.table = page.locator('table')
-    this.dialog = page.locator('[role="dialog"][data-state="open"]')
-    this.alertDialog = page.locator('[role="alertdialog"]')
+    this.dialog = page.locator('dialog[open]')
+    this.alertDialog = page.getByRole('alertdialog')
   }
 
   async openCreateDialog() {
@@ -161,13 +152,23 @@ export class TableSettingsPage extends BasePage {
   }
 
   async deleteRow(rowText: string) {
-    await this.clickRowButton(rowText, 1) // Delete is usually second button
+    const row = this.getRow(rowText)
+    const menu = row.getByRole('button', { name: 'More actions' })
+    if (await menu.count() > 0) {
+      // Redesigned lists keep Delete in the row's "More actions" menu
+      await menu.click()
+      await row.getByRole('menuitem', { name: 'Delete' }).click()
+    } else {
+      await this.clickRowButton(rowText, 1) // Delete is usually second button
+    }
     await this.alertDialog.waitFor({ state: 'visible' })
   }
 
+  /** Enable/disable a row via its "More actions" menu (lists no longer have row switches). */
   async toggleRowSwitch(rowText: string) {
     const row = this.getRow(rowText)
-    await row.locator('button[role="switch"]').click()
+    await row.getByRole('button', { name: 'More actions' }).click()
+    await row.getByRole('menuitem', { name: /^(Disable|Enable)$/ }).click()
   }
 
   // Dialog helpers
@@ -205,18 +206,9 @@ export class TableSettingsPage extends BasePage {
 
   // Toast helpers
   async expectToast(text: string | RegExp) {
-    const toast = this.page.locator('[data-sonner-toast]').filter({ hasText: text })
+    const toast = this.page.locator('.toast-container output').filter({ hasText: text })
     await expect(toast).toBeVisible({ timeout: 5000 })
     return toast
-  }
-
-  async dismissToast(text?: string | RegExp) {
-    const toast = text
-      ? this.page.locator('[data-sonner-toast]').filter({ hasText: text })
-      : this.page.locator('[data-sonner-toast]').first()
-    if (await toast.isVisible()) {
-      await toast.click()
-    }
   }
 
   // Assertions
@@ -252,9 +244,9 @@ export class TableSettingsPage extends BasePage {
 
   async getSortDirection(columnName: string): Promise<'asc' | 'desc' | null> {
     const header = this.getColumnHeader(columnName)
-    // Lucide icons render with class like 'lucide-arrow-up-icon'
-    const arrowUp = header.locator('.lucide-arrow-up-icon')
-    const arrowDown = header.locator('.lucide-arrow-down-icon')
+    // Icons carry a data-icon attribute (see src/lib/icons.ts)
+    const arrowUp = header.locator('[data-icon="arrow-up"]')
+    const arrowDown = header.locator('[data-icon="arrow-down"]')
 
     if (await arrowUp.count() > 0) return 'asc'
     if (await arrowDown.count() > 0) return 'desc'
@@ -275,8 +267,8 @@ export class CannedResponsesPage extends TableSettingsPage {
 
   constructor(page: Page) {
     super(page, { headingText: 'Canned Responses', addButtonText: 'Add Response' })
-    // Category filter is the first combobox in the card header (search is an input)
-    this.categoryFilter = page.locator('button[role="combobox"]').first()
+    // Category filter is the first native select in the card header (search is an input)
+    this.categoryFilter = page.locator('main').locator('select').first()
   }
 
   async goto() {
@@ -290,8 +282,7 @@ export class CannedResponsesPage extends TableSettingsPage {
   }
 
   async filterByCategory(category: string) {
-    await this.categoryFilter.click()
-    await this.page.locator('[role="option"]').filter({ hasText: category }).click()
+    await this.categoryFilter.selectOption({ label: category })
     await this.page.waitForTimeout(300)
   }
 
@@ -306,9 +297,9 @@ export class CannedResponsesPage extends TableSettingsPage {
 
   /** Fill the detail-page form (works for both create and edit). */
   async fillResponseForm(name: string, content: string, shortcut?: string, category?: string) {
-    const nameInput = this.page.locator('div.space-y-1\\.5:has(> label:has-text("Name")) input').first()
-    const shortcutInput = this.page.locator('div.space-y-1\\.5:has(> label:has-text("Shortcut")) input').first()
-    const textarea = this.page.locator('div.space-y-1\\.5:has(> label:has-text("Content")) textarea').first()
+    const nameInput = this.page.getByLabel(/^Name/)
+    const shortcutInput = this.page.getByLabel(/^Shortcut/)
+    const textarea = this.page.getByLabel(/^Content/)
 
     await nameInput.fill(name)
     if (shortcut !== undefined) {
@@ -316,11 +307,7 @@ export class CannedResponsesPage extends TableSettingsPage {
     }
     await textarea.fill(content)
     if (category) {
-      await this.page
-        .locator('div.space-y-1\\.5:has(> label:has-text("Category")) button[role="combobox"]')
-        .first()
-        .click()
-      await this.page.locator('[role="option"]').filter({ hasText: category }).click()
+      await this.page.getByLabel(/^Category/).selectOption({ label: category })
     }
     // Let the watcher mark the form dirty and reveal the Save button.
     await this.page.waitForTimeout(300)
@@ -348,18 +335,19 @@ export class CannedResponsesPage extends TableSettingsPage {
     return this.page.locator('tbody tr').filter({ hasText: name })
   }
 
-  /** Action column order: copy, edit, delete. */
+  /** Copy lives in the row's "More actions" menu. */
   async copyResponse(name: string) {
     const row = this.getResponseRow(name)
     await expect(row).toBeVisible({ timeout: 10000 })
-    await row.locator('td:last-child button').first().click()
+    await row.getByRole('button', { name: 'More actions' }).click()
+    await row.getByRole('menuitem', { name: /Copy/ }).click()
   }
 
   /** Click the Edit (pencil) action → navigates to the detail page. */
   async editResponse(name: string) {
     const row = this.getResponseRow(name)
     await expect(row).toBeVisible({ timeout: 10000 })
-    await row.locator('td:last-child button').nth(1).click()
+    await row.getByRole('link', { name: 'Edit' }).click()
     await this.page.waitForURL(/\/settings\/canned-responses\/[a-f0-9-]+$/)
     await this.page.waitForLoadState('networkidle')
   }
@@ -368,7 +356,8 @@ export class CannedResponsesPage extends TableSettingsPage {
   async deleteResponse(name: string) {
     const row = this.getResponseRow(name)
     await expect(row).toBeVisible({ timeout: 10000 })
-    await row.locator('td:last-child button').nth(2).click()
+    await row.getByRole('button', { name: 'More actions' }).click()
+    await row.getByRole('menuitem', { name: 'Delete' }).click()
     await this.alertDialog.waitFor({ state: 'visible' })
   }
 
@@ -388,7 +377,7 @@ export class CustomActionsPage extends TableSettingsPage {
   constructor(page: Page) {
     super(page, { headingText: 'Custom Actions', addButtonText: 'Add Action' })
     // Override heading to use text locator since this page uses CardTitle not h1
-    this.heading = page.locator('text=Custom Actions').first()
+    this.heading = page.locator('h1').filter({ hasText: /Custom actions/i }).first()
   }
 
   async goto() {
@@ -439,7 +428,7 @@ export class ApiKeysPage extends TableSettingsPage {
   }
 
   async expectKeyCreatedDialog() {
-    await expect(this.dialog).toContainText('API Key Created')
+    await expect(this.dialog).toContainText('API key created')
     await expect(this.dialog).toContainText('whm_')
   }
 
@@ -456,7 +445,7 @@ export class TagsPage extends TableSettingsPage {
 
   constructor(page: Page) {
     super(page, { headingText: 'Tags', addButtonText: 'Add Tag' })
-    this.colorSelect = page.locator('button[role="combobox"]')
+    this.colorSelect = page.locator('dialog[open] select')
   }
 
   async goto() {
@@ -467,18 +456,16 @@ export class TagsPage extends TableSettingsPage {
   async fillTagForm(name: string, color?: string) {
     await this.dialog.locator('input').first().fill(name)
     if (color) {
-      await this.dialog.locator('button[role="combobox"]').click()
-      await this.page.locator('[role="option"]').filter({ hasText: color }).click()
+      await this.dialog.locator('select').selectOption({ label: color })
     }
   }
 
   async selectColor(color: string) {
-    await this.dialog.locator('button[role="combobox"]').click()
-    await this.page.locator('[role="option"]').filter({ hasText: color }).click()
+    await this.dialog.locator('select').selectOption({ label: color })
   }
 
   async expectTagBadgeVisible(name: string) {
-    await expect(this.page.locator('span').filter({ hasText: name })).toBeVisible()
+    await expect(this.page.locator('tbody .badge').filter({ hasText: name })).toBeVisible()
   }
 }
 
@@ -492,11 +479,11 @@ export class ContactsPage extends TableSettingsPage {
   constructor(page: Page) {
     super(page, { headingText: 'Contacts', addButtonText: 'Add Contact' })
     this.importExportButton = page.getByRole('button', { name: /Import.*Export/i })
-    this.importExportDialog = page.locator('[role="dialog"][data-state="open"]')
+    this.importExportDialog = page.locator('dialog[open]')
   }
 
   async goto() {
-    await this.page.goto('/settings/contacts')
+    await this.page.goto('/contacts')
     await this.page.waitForLoadState('networkidle')
   }
 
@@ -507,8 +494,7 @@ export class ContactsPage extends TableSettingsPage {
       await this.dialog.locator('input').nth(1).fill(name)
     }
     if (account) {
-      await this.dialog.locator('button[role="combobox"]').first().click()
-      await this.page.locator('[role="option"]').filter({ hasText: account }).click()
+      await selectOptionMatching(this.dialog.getByLabel('WhatsApp Account'), new RegExp(account))
     }
   }
 
@@ -521,16 +507,11 @@ export class ContactsPage extends TableSettingsPage {
 
   // Tag selection in form
   async selectTags(tags: string[]) {
-    // Open tag selector popover
-    const tagButton = this.dialog.locator('button[role="combobox"]').last()
-    await tagButton.click()
-
+    // The tag Combobox adds a tag per selection and closes itself.
     for (const tag of tags) {
-      await this.page.locator('[role="option"]').filter({ hasText: tag }).click()
+      await this.dialog.getByLabel('Tags', { exact: true }).click()
+      await this.page.getByRole('option', { name: tag }).first().click()
     }
-
-    // Close by clicking outside
-    await this.dialog.locator('h2').click()
   }
 
   // Table helpers - buttons in order: chat, edit, delete
@@ -548,17 +529,19 @@ export class ContactsPage extends TableSettingsPage {
   async editContact(identifier: string) {
     const row = this.getContactRow(identifier)
     await expect(row).toBeVisible({ timeout: 10000 })
-    // Edit links to detail page (second element in actions column)
-    await row.locator('td:last-child a').first().click()
-    await this.page.waitForURL(/\/settings\/contacts\/[a-f0-9-]+$/)
+    // Edit is in the row's "More actions" menu
+    await row.getByRole('button', { name: 'More actions' }).click()
+    await row.getByRole('menuitem', { name: 'Edit' }).click()
+    await this.page.waitForURL(/\/contacts\/[a-f0-9-]+$/)
     await this.page.waitForLoadState('networkidle')
   }
 
   async deleteContact(identifier: string) {
     const row = this.getContactRow(identifier)
     await expect(row).toBeVisible({ timeout: 10000 })
-    // Delete is third button in actions column
-    await row.locator('td:last-child button').nth(2).click()
+    // Actions column: Message (button), then Edit and Delete in the "More actions" menu
+    await row.getByRole('button', { name: 'More actions' }).click()
+    await row.getByRole('menuitem', { name: 'Delete', exact: true }).click()
     await this.alertDialog.waitFor({ state: 'visible' })
   }
 
@@ -597,7 +580,7 @@ export class ContactsPage extends TableSettingsPage {
   }
 
   async toggleUpdateOnDuplicate() {
-    await this.importExportDialog.locator('button[role="checkbox"]').click()
+    await this.importExportDialog.locator('#update-dup').click()
   }
 
   async clickImportButton() {

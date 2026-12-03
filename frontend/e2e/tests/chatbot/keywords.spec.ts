@@ -45,7 +45,7 @@ test.describe('Keyword Rules - List View', () => {
     await page.goto('/chatbot/keywords/new')
     await page.waitForLoadState('networkidle')
     expect(page.url()).toContain('/chatbot/keywords/new')
-    await expect(page.locator('input').first()).toBeVisible()
+    await expect(page.locator('main').locator('input').first()).toBeVisible()
   })
 
   test('should load detail page from list', async ({ page, request }) => {
@@ -75,9 +75,12 @@ test.describe('Keyword Rules - List View', () => {
     expect(id, 'API seed must succeed').toBeTruthy()
     await keywordsPage.goto()
 
-    const deleteBtn = page.locator('tbody').getByRole('button', { name: /delete/i }).first()
-    await expect(deleteBtn).toBeVisible({ timeout: 10000 })
-    await deleteBtn.click()
+    // Delete lives in the row's "More actions" menu
+    const firstRow = page.locator('tbody tr').first()
+    const menuBtn = firstRow.getByRole('button', { name: 'More actions' })
+    await expect(menuBtn).toBeVisible({ timeout: 10000 })
+    await menuBtn.click()
+    await firstRow.getByRole('menuitem', { name: 'Delete' }).click()
     await expect(keywordsPage.alertDialog).toBeVisible({ timeout: 5000 })
     await keywordsPage.alertDialog.getByRole('button', { name: /Cancel/i }).click()
   })
@@ -92,11 +95,11 @@ test.describe('Keyword Rules - Detail Page CRUD', () => {
     await page.goto('/chatbot/keywords/new')
     await page.waitForLoadState('networkidle')
 
-    await expect(page.locator('input').first()).toBeVisible()
-    const selects = page.locator('button[role="combobox"]')
+    await expect(page.locator('main').locator('input').first()).toBeVisible()
+    const selects = page.locator('main').getByRole('combobox')
     expect(await selects.count()).toBeGreaterThanOrEqual(2)
-    await expect(page.locator('textarea').first()).toBeVisible()
-    await expect(page.locator('button[role="switch"]').first()).toBeVisible()
+    await expect(page.locator('main').locator('textarea').first()).toBeVisible()
+    await expect(page.locator('main').getByRole('switch').first()).toBeVisible()
   })
 
   test('should create keyword rule', async ({ page, request }) => {
@@ -113,7 +116,7 @@ test.describe('Keyword Rules - Detail Page CRUD', () => {
     await page.goto(`/chatbot/keywords/${id}`)
     await page.waitForLoadState('networkidle')
 
-    const input = page.locator('input').first()
+    const input = page.locator('main').locator('input').first()
     expect(await input.isDisabled()).toBe(false)
 
     const original = await input.inputValue()

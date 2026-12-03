@@ -1,6 +1,7 @@
 package handlers
 
 import (
+	"context"
 	"time"
 
 	"github.com/google/uuid"
@@ -41,6 +42,7 @@ func (a *App) InitiateOutgoingCall(r *fastglue.Request) error {
 		First(&account).Error; err != nil {
 		return r.SendErrorEnvelope(fasthttp.StatusNotFound, "WhatsApp account not found", nil, "")
 	}
+	a.decryptAccountSecrets(&account)
 
 	// Look up contact by ID
 	contactID, parseErr := uuid.Parse(req.ContactID)
@@ -48,8 +50,9 @@ func (a *App) InitiateOutgoingCall(r *fastglue.Request) error {
 		return r.SendErrorEnvelope(fasthttp.StatusBadRequest, "Invalid contact_id", nil, "")
 	}
 
+	// Users without contacts:read can only call contacts assigned to them.
 	var contact models.Contact
-	if err := a.DB.Where("id = ? AND organization_id = ?", contactID, orgID).
+	if err := a.scopeAssignedContact(a.DB.Where("id = ? AND organization_id = ?", contactID, orgID), userID, orgID).
 		First(&contact).Error; err != nil {
 		return r.SendErrorEnvelope(fasthttp.StatusNotFound, "Contact not found", nil, "")
 	}
@@ -74,13 +77,16 @@ func (a *App) InitiateOutgoingCall(r *fastglue.Request) error {
 
 // HangupOutgoingCall handles POST /api/calls/outgoing/{id}/hangup
 func (a *App) HangupOutgoingCall(r *fastglue.Request) error {
-	_, userID, err := a.requireAuth(r, models.ResourceOutgoingCalls, models.ActionWrite)
+	orgID, userID, err := a.requireAuth(r, models.ResourceOutgoingCalls, models.ActionWrite)
 	if err != nil {
 		return nil
 	}
 
 	callLogID, err := parsePathUUID(r, "id", "call log")
 	if err != nil {
+		return nil
+	}
+	if err := a.requireOrgCallLog(r, callLogID, orgID); err != nil {
 		return nil
 	}
 
@@ -130,7 +136,8 @@ func (a *App) SendCallPermissionRequest(r *fastglue.Request) error {
 
 	// Verify contact exists
 	var contact models.Contact
-	if err := a.DB.Where("id = ? AND organization_id = ?", contactID, orgID).First(&contact).Error; err != nil {
+	if err := a.scopeAssignedContact(a.DB.Where("id = ? AND organization_id = ?", contactID, orgID), userID, orgID).
+		First(&contact).Error; err != nil {
 		return r.SendErrorEnvelope(fasthttp.StatusNotFound, "Contact not found", nil, "")
 	}
 
@@ -140,6 +147,7 @@ func (a *App) SendCallPermissionRequest(r *fastglue.Request) error {
 		First(&account).Error; err != nil {
 		return r.SendErrorEnvelope(fasthttp.StatusNotFound, "WhatsApp account not found", nil, "")
 	}
+	a.decryptAccountSecrets(&account)
 
 	waAccount := account.ToWAAccount()
 
@@ -175,9 +183,14 @@ func (a *App) SendCallPermissionRequest(r *fastglue.Request) error {
 // GetICEServers handles GET /api/calls/ice-servers
 // Returns the configured ICE (STUN/TURN) servers for the frontend to use in WebRTC peer connections.
 func (a *App) GetICEServers(r *fastglue.Request) error {
-	_, _, err := a.getOrgAndUserID(r)
+	// ICE servers (with TURN credentials) are only needed to set up WebRTC
+	// media: placing an outgoing call or accepting a call transfer.
+	_, _, err := a.requireAnyAuth(r,
+		Perm{models.ResourceOutgoingCalls, models.ActionWrite},
+		Perm{models.ResourceCallTransfers, models.ActionWrite},
+	)
 	if err != nil {
-		return r.SendErrorEnvelope(fasthttp.StatusUnauthorized, "Unauthorized", nil, "")
+		return nil
 	}
 
 	type iceServer struct {
@@ -205,7 +218,7 @@ func (a *App) GetICEServers(r *fastglue.Request) error {
 // GetCallPermission handles GET /api/calls/permission/{contactId}?whatsapp_account=X
 // Checks call permission state directly via WhatsApp API.
 func (a *App) GetCallPermission(r *fastglue.Request) error {
-	orgID, _, err := a.requireAuth(r, models.ResourceOutgoingCalls, models.ActionRead)
+	orgID, userID, err := a.requireAuth(r, models.ResourceOutgoingCalls, models.ActionRead)
 	if err != nil {
 		return nil
 	}
@@ -222,7 +235,8 @@ func (a *App) GetCallPermission(r *fastglue.Request) error {
 
 	// Look up contact
 	var contact models.Contact
-	if err := a.DB.Where("id = ? AND organization_id = ?", contactID, orgID).First(&contact).Error; err != nil {
+	if err := a.scopeAssignedContact(a.DB.Where("id = ? AND organization_id = ?", contactID, orgID), userID, orgID).
+		First(&contact).Error; err != nil {
 		return r.SendErrorEnvelope(fasthttp.StatusNotFound, "Contact not found", nil, "")
 	}
 
@@ -231,18 +245,23 @@ func (a *App) GetCallPermission(r *fastglue.Request) error {
 	if err := a.DB.Where("organization_id = ? AND name = ?", orgID, accountName).First(&account).Error; err != nil {
 		return r.SendErrorEnvelope(fasthttp.StatusNotFound, "WhatsApp account not found", nil, "")
 	}
+	a.decryptAccountSecrets(&account)
 
-	waAccount := account.ToWAAccount()
+	status := "unknown"
+	// Calling is opt-in; do not query Meta for permissions on disabled accounts.
+	if account.BusinessCallingEnabled {
+		waAccount := account.ToWAAccount()
+		ctx, cancel := context.WithTimeout(context.Background(), whatsapp.DefaultTimeout)
+		defer cancel()
 
-	// Check permission via WhatsApp API
-	ctx := r.RequestCtx
-	status, err := a.WhatsApp.GetCallPermission(ctx, waAccount, contact.PhoneNumber)
-	if err != nil {
-		a.Log.Error("Failed to check call permission via API", "error", err, "phone", contact.PhoneNumber)
-		return r.SendErrorEnvelope(fasthttp.StatusInternalServerError, "Failed to check permission", nil, "")
+		permissionStatus, err := a.WhatsApp.GetCallPermission(ctx, waAccount, contact.PhoneNumber)
+		if err != nil {
+			a.Log.Debug("Call permission unavailable via API", "error", err, "phone", contact.PhoneNumber)
+		} else {
+			status = permissionStatus
+			a.Log.Info("Call permission check result", "contact_id", contactID, "phone", contact.PhoneNumber, "status", status)
+		}
 	}
-
-	a.Log.Info("Call permission check result", "contact_id", contactID, "phone", contact.PhoneNumber, "status", status)
 
 	return r.SendEnvelope(map[string]string{
 		"status": status,

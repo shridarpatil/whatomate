@@ -1,5 +1,6 @@
 import { Page, Locator, expect } from '@playwright/test'
 import { BasePage } from './BasePage'
+import { selectOptionMatching } from '../helpers/select'
 
 /**
  * Agent Transfers Page - Transfer queue management
@@ -17,14 +18,14 @@ export class AgentTransfersPage extends BasePage {
 
   constructor(page: Page) {
     super(page)
-    this.heading = page.locator('h1').filter({ hasText: 'Transfers' })
+    this.heading = page.locator('h1').filter({ hasText: /Handover to agents/i })
     this.pickNextButton = page.getByRole('button', { name: /Pick Next/i })
     this.myTransfersTab = page.getByRole('tab', { name: /My Transfers/i })
     this.queueTab = page.getByRole('tab', { name: /Queue/i })
     this.allActiveTab = page.getByRole('tab', { name: /All Active/i })
     this.historyTab = page.getByRole('tab', { name: /History/i })
-    this.teamFilterSelect = page.locator('button[role="combobox"]')
-    this.assignDialog = page.locator('[role="dialog"][data-state="open"]')
+    this.teamFilterSelect = page.locator('main').getByRole('combobox', { name: /Filter by team/i })
+    this.assignDialog = page.locator('dialog[open]')
     this.loadMoreButton = page.getByRole('button', { name: /Load More/i })
   }
 
@@ -56,8 +57,7 @@ export class AgentTransfersPage extends BasePage {
   }
 
   async filterByTeam(teamName: string) {
-    await this.teamFilterSelect.click()
-    await this.page.locator('[role="option"]').filter({ hasText: teamName }).click()
+    await selectOptionMatching(this.teamFilterSelect, new RegExp(teamName))
   }
 
   // Table helpers
@@ -65,36 +65,54 @@ export class AgentTransfersPage extends BasePage {
     return this.page.locator('tr').filter({ hasText: contactName })
   }
 
+  /** Rows' "More actions" menu; its items are hidden until it is opened. */
+  async openRowMenu(row: Locator) {
+    await row.getByRole('button', { name: 'More actions' }).click()
+  }
+
+  /** "Chat" is the main row action (My transfers, All active); in Queue it is the "View chat" menu item. */
   async viewChat(contactName: string) {
     const row = this.getTransferRow(contactName)
-    await row.locator('button').filter({ has: this.page.locator('.lucide-message-square') }).click()
+    const chatButton = row.getByRole('button', { name: 'Chat', exact: true })
+    if (await chatButton.count() > 0) {
+      await chatButton.click()
+    } else {
+      await this.openRowMenu(row)
+      await row.getByRole('menuitem', { name: 'View chat' }).click()
+    }
   }
 
   async resumeTransfer(contactName: string) {
     const row = this.getTransferRow(contactName)
-    await row.locator('button').filter({ has: this.page.locator('.lucide-play') }).click()
+    await this.openRowMenu(row)
+    await row.getByRole('menuitem', { name: 'Resume chatbot' }).click()
     // Handle the ConfirmDialog that appears after clicking resume
-    const alertDialog = this.page.locator('[role="alertdialog"]')
+    const alertDialog = this.page.getByRole('alertdialog')
     await alertDialog.waitFor({ state: 'visible' })
     await alertDialog.getByRole('button', { name: /confirm|resume|yes/i }).click()
     await alertDialog.waitFor({ state: 'hidden' })
   }
 
+  /** "Assign" is the main row action in Queue and a menu item in All active. */
   async openAssignDialog(contactName: string) {
     const row = this.getTransferRow(contactName)
-    await row.locator('button').filter({ has: this.page.locator('.lucide-user-plus') }).click()
+    const assignButton = row.getByRole('button', { name: 'Assign', exact: true })
+    if (await assignButton.count() > 0) {
+      await assignButton.click()
+    } else {
+      await this.openRowMenu(row)
+      await row.getByRole('menuitem', { name: 'Assign', exact: true }).click()
+    }
     await this.assignDialog.waitFor({ state: 'visible' })
   }
 
   // Assign dialog helpers
   async selectTeamInDialog(teamName: string) {
-    await this.assignDialog.locator('button[role="combobox"]').first().click()
-    await this.page.locator('[role="option"]').filter({ hasText: teamName }).click()
+    await selectOptionMatching(this.assignDialog.getByRole('combobox').first(), new RegExp(teamName))
   }
 
   async selectAgentInDialog(agentName: string) {
-    await this.assignDialog.locator('button[role="combobox"]').last().click()
-    await this.page.locator('[role="option"]').filter({ hasText: agentName }).click()
+    await selectOptionMatching(this.assignDialog.getByRole('combobox').last(), new RegExp(agentName))
   }
 
   async saveAssignment() {
@@ -112,7 +130,7 @@ export class AgentTransfersPage extends BasePage {
 
   // Toast helpers
   async expectToast(text: string | RegExp) {
-    const toast = this.page.locator('[data-sonner-toast]').filter({ hasText: text })
+    const toast = this.page.locator('.toast-container output').filter({ hasText: text })
     await expect(toast).toBeVisible({ timeout: 5000 })
     return toast
   }
@@ -123,19 +141,19 @@ export class AgentTransfersPage extends BasePage {
   }
 
   async expectMyTransfersTabVisible() {
-    await expect(this.page.getByText('Contacts transferred to you')).toBeVisible()
+    await expect(this.page.getByRole('tab', { name: /My transfers/i, selected: true })).toBeVisible()
   }
 
   async expectQueueTabVisible() {
-    await expect(this.page.getByText('Unassigned transfers waiting')).toBeVisible()
+    await expect(this.page.getByRole('tab', { name: /Queue/i, selected: true })).toBeVisible()
   }
 
   async expectAllActiveTabVisible() {
-    await expect(this.page.getByText('All currently active')).toBeVisible()
+    await expect(this.page.getByRole('tab', { name: /All active/i, selected: true })).toBeVisible()
   }
 
   async expectHistoryTabVisible() {
-    await expect(this.page.getByText('Resumed transfers')).toBeVisible()
+    await expect(this.page.getByRole('tab', { name: /History/i, selected: true })).toBeVisible()
   }
 
   async expectEmptyMyTransfers() {

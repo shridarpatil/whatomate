@@ -199,3 +199,74 @@ func TestLoad_EnvMapsMultiWordKeys(t *testing.T) {
 	assert.Equal(t, "admin@example.com", cfg.DefaultAdmin.Email)
 	assert.Equal(t, "db.internal", cfg.Database.Host)
 }
+
+func TestLoad_PublicURLTrimsTrailingSlash(t *testing.T) {
+	cfg, err := config.Load(writeConfig(t, `
+[server]
+public_url = "https://chat.example.com/"
+`))
+	require.NoError(t, err)
+	assert.Equal(t, "https://chat.example.com", cfg.Server.PublicURL)
+}
+
+func TestLoad_PublicURLFromEnv(t *testing.T) {
+	t.Setenv("WHATOMATE_SERVER__PUBLIC_URL", "https://chat.example.com:8443")
+	cfg, err := config.Load("")
+	require.NoError(t, err)
+	assert.Equal(t, "https://chat.example.com:8443", cfg.Server.PublicURL)
+}
+
+func TestLoad_PublicURLEmptyByDefault(t *testing.T) {
+	cfg, err := config.Load("")
+	require.NoError(t, err)
+	assert.Empty(t, cfg.Server.PublicURL)
+}
+
+func TestLoad_PublicURLRejectsInvalid(t *testing.T) {
+	for _, v := range []string{
+		"chat.example.com",                   // no scheme
+		"ftp://chat.example.com",             // not http(s)
+		"https://",                           // no host
+		"https://chat.example.com/app",       // path belongs in base_path
+		"https://chat.example.com/?a=1",      // query
+		"https://chat.example.com/#frag",     // fragment
+		"https://user:pass@chat.example.com", // credentials
+	} {
+		t.Run(v, func(t *testing.T) {
+			_, err := config.Load(writeConfig(t, "[server]\npublic_url = \""+v+"\"\n"))
+			assert.Error(t, err)
+		})
+	}
+}
+
+func TestLoad_OutboundAllowCIDRs(t *testing.T) {
+	cfg, err := config.Load(writeConfig(t, `
+[server]
+outbound_allow_cidrs = ["192.168.10.5/32", "10.20.0.0/16"]
+`))
+	require.NoError(t, err)
+	require.Len(t, cfg.Server.OutboundAllow, 2)
+	assert.Equal(t, "192.168.10.5/32", cfg.Server.OutboundAllow[0].String())
+}
+
+func TestLoad_OutboundAllowCIDRsFromEnv(t *testing.T) {
+	t.Setenv("WHATOMATE_SERVER__OUTBOUND_ALLOW_CIDRS", "192.168.10.5/32,192.168.20.7")
+	cfg, err := config.Load("")
+	require.NoError(t, err)
+	require.Len(t, cfg.Server.OutboundAllow, 2)
+	assert.Equal(t, "192.168.20.7/32", cfg.Server.OutboundAllow[1].String())
+}
+
+func TestLoad_OutboundAllowCIDRsEmptyByDefault(t *testing.T) {
+	cfg, err := config.Load("")
+	require.NoError(t, err)
+	assert.Empty(t, cfg.Server.OutboundAllow)
+}
+
+func TestLoad_OutboundAllowCIDRsRejectsInvalid(t *testing.T) {
+	_, err := config.Load(writeConfig(t, `
+[server]
+outbound_allow_cidrs = ["auth.example.com"]
+`))
+	assert.Error(t, err)
+}
