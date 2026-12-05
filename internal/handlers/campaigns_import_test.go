@@ -2,6 +2,7 @@ package handlers_test
 
 import (
 	"encoding/json"
+	"fmt"
 	"strings"
 	"testing"
 
@@ -64,7 +65,7 @@ func importedRecipients(t *testing.T, app *handlers.App, campaignID uuid.UUID, p
 	require.NoError(t, app.DB.Where("campaign_id = ?", campaignID).Order("phone_number").Find(&rows).Error)
 	actual := make([]string, len(rows))
 	for i, row := range rows {
-		actual[i] = strings.TrimPrefix(row.PhoneNumber, "+")
+		actual[i] = strings.TrimPrefix(strings.TrimSpace(row.PhoneNumber), "+")
 	}
 	assert.ElementsMatch(t, phones, actual)
 	var campaign models.BulkMessageCampaign
@@ -150,6 +151,7 @@ func TestApp_ImportRecipients_LeadingPlusEquivalence(t *testing.T) {
 		added    int
 	}{
 		{"same request", "", []string{"+1234567890", "1234567890"}, 1},
+		{"surrounding whitespace", "", []string{" \t+1234567890 \n", "1234567890"}, 1},
 		{"legacy plus row", "+1234567890", []string{"1234567890", "+1234567890"}, 0},
 		{"legacy plain row", "1234567890", []string{"+1234567890", "1234567890"}, 0},
 	} {
@@ -286,4 +288,55 @@ func TestApp_ImportRecipients_EmptyListDoesNotChangeRecipients(t *testing.T) {
 	require.NoError(t, app.ImportRecipients(req))
 	importedRecipients(t, app, campaign.ID)
 	assert.Equal(t, fasthttp.StatusBadRequest, testutil.GetResponseStatusCode(req))
+}
+
+func TestApp_ImportRecipients_PreservesLegacyDuplicates(t *testing.T) {
+	app, campaign := newRecipientImportCampaign(t)
+	first := createTestRecipient(t, app, campaign.ID, "+1234567890", models.MessageStatusDelivered)
+	second := createTestRecipient(t, app, campaign.ID, "1234567890", models.MessageStatusPending)
+	require.NoError(t, app.DB.Model(campaign).Update("total_recipients", 2).Error)
+
+	req := recipientImportRequest(t, campaign, []handlers.RecipientRequest{{PhoneNumber: "1234567890"}})
+	require.NoError(t, app.ImportRecipients(req))
+	rows := importedRecipients(t, app, campaign.ID, "1234567890", "1234567890")
+	require.Len(t, rows, 2)
+	assert.ElementsMatch(t, []uuid.UUID{first.ID, second.ID}, []uuid.UUID{rows[0].ID, rows[1].ID})
+	assertRecipientImportCounts(t, decodeRecipientImport(t, req), 0, 1, 2)
+}
+
+func TestApp_ImportRecipients_CountUpdateFailureRollsBack(t *testing.T) {
+	app, campaign := newRecipientImportCampaign(t)
+	constraint := "test_import_total_" + strings.ReplaceAll(campaign.ID.String(), "-", "")
+	require.NoError(t, app.DB.Exec(fmt.Sprintf(
+		"ALTER TABLE bulk_message_campaigns ADD CONSTRAINT %s CHECK (id <> '%s'::uuid OR total_recipients = 0)",
+		constraint, campaign.ID,
+	)).Error)
+	t.Cleanup(func() {
+		assert.NoError(t, app.DB.Exec("ALTER TABLE bulk_message_campaigns DROP CONSTRAINT "+constraint).Error)
+	})
+
+	req := recipientImportRequest(t, campaign, []handlers.RecipientRequest{{PhoneNumber: "1234567890"}})
+	require.NoError(t, app.ImportRecipients(req))
+	assert.Equal(t, fasthttp.StatusInternalServerError, testutil.GetResponseStatusCode(req))
+	importedRecipients(t, app, campaign.ID)
+}
+
+func TestApp_ImportRecipients_QueuesEachNumberOnce(t *testing.T) {
+	app, campaign := newRecipientImportCampaign(t)
+	mockQueue := testutil.NewMockQueue()
+	app.Queue = mockQueue
+	for range 2 {
+		req := recipientImportRequest(t, campaign, []handlers.RecipientRequest{{PhoneNumber: "+1234567890"}})
+		require.NoError(t, app.ImportRecipients(req))
+		require.Equal(t, fasthttp.StatusOK, testutil.GetResponseStatusCode(req))
+	}
+	rows := importedRecipients(t, app, campaign.ID, "1234567890")
+
+	req := testutil.NewJSONRequest(t, nil)
+	testutil.SetAuthContext(req, campaign.OrganizationID, campaign.CreatedBy)
+	testutil.SetPathParam(req, "id", campaign.ID.String())
+	require.NoError(t, app.StartCampaign(req))
+	require.Equal(t, fasthttp.StatusOK, testutil.GetResponseStatusCode(req))
+	require.Len(t, mockQueue.Jobs, 1)
+	assert.Equal(t, rows[0].ID, mockQueue.Jobs[0].RecipientID)
 }
