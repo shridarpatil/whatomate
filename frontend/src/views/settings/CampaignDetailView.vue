@@ -649,7 +649,7 @@ async function addRecipients() {
   try {
     const response = await campaignsService.addRecipients(campaign.value.id, recipientsList)
     const result = (response.data as any).data
-    toast.success(t('campaigns.addedRecipients', { count: result?.added_count || recipientsList.length }, `Added ${result?.added_count || recipientsList.length} recipients`))
+    toast.success(t('campaigns.addedRecipients', { count: result?.added_count ?? recipientsList.length }, `Added ${result?.added_count ?? recipientsList.length} recipients`))
     showAddRecipientsDialog.value = false
     recipientsInput.value = ''
     await loadCampaign()
@@ -820,7 +820,7 @@ async function addRecipientsFromCSV() {
 
     const response = await campaignsService.addRecipients(campaign.value.id, recipientsList)
     const result = (response.data as any).data
-    toast.success(t('campaigns.addedFromCsv', { count: result?.added_count || recipientsList.length }, `Imported ${result?.added_count || recipientsList.length} recipients from CSV`))
+    toast.success(t('campaigns.addedFromCsv', { count: result?.added_count ?? recipientsList.length }, `Imported ${result?.added_count ?? recipientsList.length} recipients from CSV`))
     showAddRecipientsDialog.value = false
     csvFile.value = null
     await loadCampaign()
