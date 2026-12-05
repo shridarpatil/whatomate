@@ -658,63 +658,95 @@ func (a *App) ImportRecipients(r *fastglue.Request) error {
 		return nil
 	}
 
-	campaign, err := findByIDAndOrg[models.BulkMessageCampaign](a.DB, r, id, orgID, "Campaign")
-	if err != nil {
-		return nil
-	}
-
-	if campaign.Status != models.CampaignStatusDraft {
-		return r.SendErrorEnvelope(fasthttp.StatusBadRequest, "Can only add recipients to draft campaigns", nil, "")
-	}
-
 	var req struct {
 		Recipients []RecipientRequest `json:"recipients" validate:"required"`
 	}
 	if err := a.decodeRequest(r, &req); err != nil {
 		return nil
 	}
+	if len(req.Recipients) == 0 {
+		return r.SendErrorEnvelope(fasthttp.StatusBadRequest, "Recipients are required", nil, "")
+	}
 
-	// Create recipients
-	recipients := make([]models.BulkMessageRecipient, len(req.Recipients))
-	for i, rec := range req.Recipients {
-		recipients[i] = models.BulkMessageRecipient{
+	tx := a.DB.Begin()
+	if tx.Error != nil {
+		a.Log.Error("Failed to add recipients", "error", tx.Error)
+		return r.SendErrorEnvelope(fasthttp.StatusInternalServerError, "Failed to add recipients", nil, "")
+	}
+	defer tx.Rollback()
+
+	// Serialize imports before reading recipients so concurrent requests see prior inserts.
+	campaign, err := findByIDAndOrg[models.BulkMessageCampaign](tx.Clauses(clause.Locking{Strength: "UPDATE"}), r, id, orgID, "Campaign")
+	if err != nil {
+		return nil
+	}
+	if campaign.Status != models.CampaignStatusDraft {
+		return r.SendErrorEnvelope(fasthttp.StatusBadRequest, "Can only add recipients to draft campaigns", nil, "")
+	}
+
+	var existingPhones []string
+	if err := tx.Model(&models.BulkMessageRecipient{}).Where("campaign_id = ?", id).Pluck("phone_number", &existingPhones).Error; err != nil {
+		a.Log.Error("Failed to load recipients", "error", err)
+		return r.SendErrorEnvelope(fasthttp.StatusInternalServerError, "Failed to load recipients", nil, "")
+	}
+	seen := make(map[string]struct{}, len(existingPhones)+len(req.Recipients))
+	for _, phone := range existingPhones {
+		seen[strings.TrimPrefix(strings.TrimSpace(phone), "+")] = struct{}{}
+	}
+
+	recipients := make([]models.BulkMessageRecipient, 0, len(req.Recipients))
+	for _, rec := range req.Recipients {
+		phone := strings.TrimPrefix(strings.TrimSpace(rec.PhoneNumber), "+")
+		if _, exists := seen[phone]; exists {
+			continue
+		}
+		seen[phone] = struct{}{}
+		recipients = append(recipients, models.BulkMessageRecipient{
 			CampaignID:     id,
 			PhoneNumber:    rec.PhoneNumber,
 			RecipientName:  rec.RecipientName,
 			TemplateParams: models.JSONB(rec.TemplateParams),
 			HeaderParams:   models.JSONB(rec.HeaderParams),
 			Status:         models.MessageStatusPending,
+		})
+	}
+
+	if len(recipients) > 0 {
+		if err := tx.Create(&recipients).Error; err != nil {
+			a.Log.Error("Failed to add recipients", "error", err)
+			return r.SendErrorEnvelope(fasthttp.StatusInternalServerError, "Failed to add recipients", nil, "")
 		}
 	}
 
-	if err := a.DB.Create(&recipients).Error; err != nil {
+	var totalCount int64
+	if err := tx.Model(&models.BulkMessageRecipient{}).Where("campaign_id = ?", id).Count(&totalCount).Error; err != nil {
+		a.Log.Error("Failed to count recipients", "error", err)
+		return r.SendErrorEnvelope(fasthttp.StatusInternalServerError, "Failed to count recipients", nil, "")
+	}
+	if err := tx.Model(campaign).Update("total_recipients", totalCount).Error; err != nil {
+		a.Log.Error("Failed to update campaign", "error", err)
+		return r.SendErrorEnvelope(fasthttp.StatusInternalServerError, "Failed to update campaign", nil, "")
+	}
+	if err := tx.Commit().Error; err != nil {
 		a.Log.Error("Failed to add recipients", "error", err)
 		return r.SendErrorEnvelope(fasthttp.StatusInternalServerError, "Failed to add recipients", nil, "")
 	}
 
-	// Update total recipients count
-	var totalCount int64
-	a.DB.Model(&models.BulkMessageRecipient{}).Where("campaign_id = ?", id).Count(&totalCount)
-	a.DB.Model(campaign).Update("total_recipients", totalCount)
-
-	a.Log.Info("Recipients added to campaign", "campaign_id", id, "count", len(req.Recipients))
+	a.Log.Info("Recipients added to campaign", "campaign_id", id, "count", len(recipients))
 
 	// Log recipient addition as audit
-	phoneNumbers := make([]string, len(req.Recipients))
-	for i, rec := range req.Recipients {
-		phoneNumbers[i] = rec.PhoneNumber
-	}
 	a.logAudit(orgID, userID,
 		"campaign", id, models.AuditActionUpdated, nil, nil,
 		map[string]any{
 			"field":     "recipients_added",
 			"old_value": nil,
-			"new_value": fmt.Sprintf("%d recipients added", len(req.Recipients)),
+			"new_value": fmt.Sprintf("%d recipients added", len(recipients)),
 		})
 
 	return r.SendEnvelope(map[string]any{
 		"message":          "Recipients added successfully",
-		"added_count":      len(req.Recipients),
+		"added_count":      len(recipients),
+		"skipped_count":    len(req.Recipients) - len(recipients),
 		"total_recipients": totalCount,
 	})
 }
