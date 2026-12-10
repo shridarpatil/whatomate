@@ -280,13 +280,25 @@ async function loadTemplates() {
     templates.value = []
     return
   }
+  const account = form.value.whatsapp_account
   try {
-    const response = await api.get('/templates', {
-      params: { whatsapp_account: form.value.whatsapp_account },
-    })
-    templates.value = (response.data as any).data?.templates || []
+    // The API pages its results (max 100 per page), so fetch every page;
+    // otherwise accounts with many templates show an incomplete list.
+    const limit = 100
+    const all: Template[] = []
+    for (let page = 1; ; page++) {
+      const response = await api.get('/templates', {
+        params: { account, page, limit },
+      })
+      const data = (response.data as any).data || {}
+      const batch: Template[] = data.templates || []
+      all.push(...batch)
+      if (batch.length < limit || all.length >= (data.total ?? 0)) break
+    }
+    // Ignore the result if the account changed while we were fetching.
+    if (form.value.whatsapp_account === account) templates.value = all
   } catch {
-    templates.value = []
+    if (form.value.whatsapp_account === account) templates.value = []
   }
 }
 
