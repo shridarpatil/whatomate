@@ -215,7 +215,7 @@ POST /api/chatbot/keywords
 | `response_type` | string | No | Defaults to `text`. |
 | `response_content` | object | Yes | Free-form JSON whose shape depends on `response_type`. |
 | `priority` | integer | No | Higher wins when several rules match. Defaults to `0` on create; the column default is `10`. |
-| `enabled` | boolean | No | Defaults to `false` on create — send `true` explicitly to activate the rule. |
+| `enabled` | boolean | No | Defaults to `true`. Send `false` to create the rule disabled. |
 
 ### Match Types
 

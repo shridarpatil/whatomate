@@ -22,7 +22,7 @@ type IVRFlowRequest struct {
 	WhatsAppAccount string       `json:"whatsapp_account"`
 	Name            string       `json:"name"`
 	Description     string       `json:"description"`
-	IsActive        bool         `json:"is_active"`
+	IsActive        *bool        `json:"is_active"` // pointer: create treats omitted as true, explicit false as false
 	IsCallStart     bool         `json:"is_call_start"`
 	IsOutgoingEnd   bool         `json:"is_outgoing_end"`
 	Menu            models.JSONB `json:"menu"`
@@ -128,13 +128,15 @@ func (a *App) CreateIVRFlow(r *fastglue.Request) error {
 		}
 	}
 
+	isActive := boolOrTrue(req.IsActive)
+
 	flow := models.IVRFlow{
 		BaseModel:       models.BaseModel{ID: uuid.New()},
 		OrganizationID:  orgID,
 		WhatsAppAccount: req.WhatsAppAccount,
 		Name:            req.Name,
 		Description:     req.Description,
-		IsActive:        req.IsActive,
+		IsActive:        isActive,
 		IsCallStart:     req.IsCallStart,
 		IsOutgoingEnd:   req.IsOutgoingEnd,
 		Menu:            req.Menu,
@@ -143,10 +145,11 @@ func (a *App) CreateIVRFlow(r *fastglue.Request) error {
 		UpdatedByID:     &userID,
 	}
 
-	if err := a.DB.Create(&flow).Error; err != nil {
+	if err := createWithFlag(a.DB, &flow, "is_active", isActive); err != nil {
 		a.Log.Error("Failed to create IVR flow", "error", err)
 		return r.SendErrorEnvelope(fasthttp.StatusInternalServerError, "Failed to create IVR flow", nil, "")
 	}
+	flow.IsActive = isActive
 
 	if a.CallManager != nil {
 		a.CallManager.InvalidateIVRFlowCache(flow.ID, flow.OrganizationID, flow.WhatsAppAccount)
@@ -220,7 +223,8 @@ func (a *App) UpdateIVRFlow(r *fastglue.Request) error {
 	// Only update fields that were actually provided (non-zero) to support
 	// partial updates like toggling is_active without wiping the menu.
 	updates := map[string]any{
-		"is_active":       req.IsActive,
+		// Unchanged update behaviour: an omitted is_active deactivates the flow.
+		"is_active":       req.IsActive != nil && *req.IsActive,
 		"is_call_start":   req.IsCallStart,
 		"is_outgoing_end": req.IsOutgoingEnd,
 		"updated_by_id":   userID,
