@@ -1945,3 +1945,39 @@ func TestContactAssignmentOrganizationMembership(t *testing.T) {
 	require.NoError(t, app.DB.Delete(agent).Error)
 	t.Run("deleted member", func(t *testing.T) { check(t, fasthttp.StatusBadRequest) })
 }
+
+func TestApp_UpdateContact_MarketingOptOut(t *testing.T) {
+	t.Parallel()
+
+	app := newTestApp(t)
+	org := testutil.CreateTestOrganization(t, app.DB)
+	adminRole := testutil.CreateAdminRole(t, app.DB, org.ID)
+	user := testutil.CreateTestUser(t, app.DB, org.ID, testutil.WithRoleID(&adminRole.ID))
+	contact := testutil.CreateTestContact(t, app.DB, org.ID)
+	require.False(t, contact.MarketingOptOut)
+
+	update := func(body map[string]any) bool {
+		t.Helper()
+		req := testutil.NewJSONRequest(t, body)
+		testutil.SetAuthContext(req, org.ID, user.ID)
+		testutil.SetPathParam(req, "id", contact.ID.String())
+		require.NoError(t, app.UpdateContact(req))
+		require.Equal(t, fasthttp.StatusOK, testutil.GetResponseStatusCode(req))
+
+		var resp struct {
+			Data struct {
+				MarketingOptOut bool `json:"marketing_opt_out"`
+			} `json:"data"`
+		}
+		require.NoError(t, json.Unmarshal(testutil.GetResponseBody(req), &resp))
+
+		var stored models.Contact
+		require.NoError(t, app.DB.First(&stored, "id = ?", contact.ID).Error)
+		require.Equal(t, stored.MarketingOptOut, resp.Data.MarketingOptOut)
+		return stored.MarketingOptOut
+	}
+
+	assert.True(t, update(map[string]any{"marketing_opt_out": true}), "opt out")
+	assert.True(t, update(map[string]any{"profile_name": "Renamed"}), "unrelated update keeps opt-out")
+	assert.False(t, update(map[string]any{"marketing_opt_out": false}), "opt back in")
+}

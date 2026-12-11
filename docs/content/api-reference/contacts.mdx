@@ -186,7 +186,8 @@ Only the fields you send are updated.
     "custom_field": "updated_value"
   },
   "assigned_user_id": "uuid",
-  "clear_assigned_agent": false
+  "clear_assigned_agent": false,
+  "marketing_opt_out": true
 }
 ```
 
@@ -198,6 +199,7 @@ Only the fields you send are updated.
 | `metadata` | object | Replaces the metadata object |
 | `assigned_user_id` | uuid | Assign the contact to an agent |
 | `clear_assigned_agent` | boolean | Set `true` to unassign the contact (takes precedence over `assigned_user_id`) |
+| `marketing_opt_out` | boolean | Set `true` to stop sending marketing templates to the contact, `false` to opt them back in |
 
 ### Response
 

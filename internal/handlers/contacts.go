@@ -1468,6 +1468,7 @@ type UpdateContactRequest struct {
 	Metadata           *map[string]any `json:"metadata"`
 	AssignedUserID     *uuid.UUID      `json:"assigned_user_id"`
 	ClearAssignedAgent *bool           `json:"clear_assigned_agent"`
+	MarketingOptOut    *bool           `json:"marketing_opt_out"`
 }
 
 // UpdateContact updates an existing contact
@@ -1517,6 +1518,9 @@ func (a *App) UpdateContact(r *fastglue.Request) error {
 	}
 	if req.Metadata != nil {
 		updates["metadata"] = models.JSONB(*req.Metadata)
+	}
+	if req.MarketingOptOut != nil {
+		updates["marketing_opt_out"] = *req.MarketingOptOut
 	}
 	if req.ClearAssignedAgent != nil && *req.ClearAssignedAgent {
 		updates["assigned_user_id"] = nil
