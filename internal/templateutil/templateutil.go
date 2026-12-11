@@ -188,3 +188,68 @@ func ReplaceWithJSONBParams(bodyContent, content string, params map[string]any) 
 	}
 	return content
 }
+
+// HeaderText returns a template's TEXT header with its variable filled in, for
+// showing the header in the chat bubble. A value in params wins; fallback (the
+// body params) is consulted for the same name, matching how the header is sent.
+// Returns "" for media and empty headers.
+func HeaderText(headerType, headerContent string, params, fallback map[string]string) string {
+	if !strings.EqualFold(headerType, "TEXT") || headerContent == "" {
+		return ""
+	}
+	return ParameterPattern.ReplaceAllStringFunc(headerContent, func(m string) string {
+		name := strings.TrimSpace(m[2 : len(m)-2])
+		if v := params[name]; v != "" {
+			return v
+		}
+		if v := fallback[name]; v != "" {
+			return v
+		}
+		return m
+	})
+}
+
+// ResolveButtons copies a template's buttons for storing on a sent message,
+// filling the dynamic part of URL buttons from urlParams (keyed by button
+// index, as sent to Meta). Buttons without a value keep their template URL.
+func ResolveButtons(buttons []any, urlParams map[string]string) []any {
+	out := make([]any, len(buttons))
+	for i, btn := range buttons {
+		btnMap, ok := btn.(map[string]any)
+		if !ok {
+			out[i] = btn
+			continue
+		}
+		resolved := make(map[string]any, len(btnMap))
+		for k, v := range btnMap {
+			resolved[k] = v
+		}
+		if resolved["type"] == "URL" {
+			if urlStr, ok := resolved["url"].(string); ok {
+				if val, exists := urlParams[fmt.Sprintf("%d", i)]; exists {
+					resolved["url"] = ParameterPattern.ReplaceAllString(urlStr, val)
+				}
+			}
+		}
+		out[i] = resolved
+	}
+	return out
+}
+
+// TemplateMessageData builds the interactive_data stored on a sent template
+// message so the chat bubble can show what the recipient sees: the resolved
+// TEXT header and the buttons. Returns nil when there is neither.
+func TemplateMessageData(headerText string, buttons []any, urlParams map[string]string) map[string]any {
+	if headerText == "" && len(buttons) == 0 {
+		return nil
+	}
+	data := map[string]any{}
+	if len(buttons) > 0 {
+		data["type"] = "button"
+		data["buttons"] = ResolveButtons(buttons, urlParams)
+	}
+	if headerText != "" {
+		data["header"] = headerText
+	}
+	return data
+}
