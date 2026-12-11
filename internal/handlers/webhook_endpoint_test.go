@@ -9,6 +9,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/shridarpatil/whatomate/internal/config"
+	"github.com/shridarpatil/whatomate/internal/crypto"
 	"github.com/shridarpatil/whatomate/internal/handlers"
 	"github.com/shridarpatil/whatomate/internal/models"
 	"github.com/shridarpatil/whatomate/test/testutil"
@@ -301,4 +302,123 @@ func TestApp_WebhookHandler_EmptyEntryAccepted(t *testing.T) {
 
 	require.NoError(t, app.WebhookHandler(req))
 	assert.Equal(t, fasthttp.StatusOK, testutil.GetResponseStatusCode(req))
+}
+
+// --- Signature required whenever an App Secret is configured ---
+
+// createSecretAccount stores an account with an App Secret and unique IDs.
+func createSecretAccount(t *testing.T, app *handlers.App, appSecret string) *models.WhatsAppAccount {
+	t.Helper()
+	org := testutil.CreateTestOrganization(t, app.DB)
+	suffix := uuid.New().String()[:8]
+	acc := &models.WhatsAppAccount{
+		BaseModel:          models.BaseModel{ID: uuid.New()},
+		OrganizationID:     org.ID,
+		Name:               "wbk-sig-" + suffix,
+		PhoneID:            "phone-sig-" + suffix,
+		BusinessID:         "waba-sig-" + suffix,
+		AccessToken:        "tok",
+		AppSecret:          appSecret,
+		WebhookVerifyToken: "vt",
+		APIVersion:         "v18.0",
+		Status:             "active",
+	}
+	require.NoError(t, app.DB.Create(acc).Error)
+	return acc
+}
+
+func postWebhook(t *testing.T, app *handlers.App, body []byte, signature string) int {
+	t.Helper()
+	req := testutil.NewRequest(t)
+	req.RequestCtx.Request.Header.SetMethod("POST")
+	req.RequestCtx.Request.Header.SetContentType("application/json")
+	if signature != "" {
+		req.RequestCtx.Request.Header.Set("X-Hub-Signature-256", signature)
+	}
+	req.RequestCtx.Request.SetBody(body)
+	require.NoError(t, app.WebhookHandler(req))
+	return testutil.GetResponseStatusCode(req)
+}
+
+func TestApp_WebhookHandler_NoSignatureWithAppSecret_Rejected(t *testing.T) {
+	// Meta signs every request once an App Secret exists, so an unsigned
+	// payload for such an account is forged and must not be processed.
+	app := newAppForWebhook(t, "")
+	acc := createSecretAccount(t, app, "real-secret")
+
+	status := postWebhook(t, app, makeMessagesPayload(acc.PhoneID), "")
+	assert.Equal(t, fasthttp.StatusForbidden, status)
+}
+
+func TestApp_WebhookHandler_SignedForAnotherAccount_Rejected(t *testing.T) {
+	// A payload signed with one tenant's secret must not carry events for
+	// another tenant's number: every named account is checked, not the first.
+	app := newAppForWebhook(t, "")
+	attacker := createSecretAccount(t, app, "attacker-secret")
+	victim := createSecretAccount(t, app, "victim-secret")
+
+	body, _ := json.Marshal(map[string]any{
+		"object": "whatsapp_business_account",
+		"entry": []map[string]any{{
+			"id": attacker.BusinessID,
+			"changes": []map[string]any{
+				{"field": "messages", "value": map[string]any{
+					"messaging_product": "whatsapp",
+					"metadata":          map[string]any{"phone_number_id": attacker.PhoneID},
+				}},
+				{"field": "messages", "value": map[string]any{
+					"messaging_product": "whatsapp",
+					"metadata":          map[string]any{"phone_number_id": victim.PhoneID},
+				}},
+			},
+		}},
+	})
+
+	status := postWebhook(t, app, body, signWebhook(body, "attacker-secret"))
+	assert.Equal(t, fasthttp.StatusForbidden, status)
+}
+
+func makeTemplateStatusPayload(wabaID string) []byte {
+	b, _ := json.Marshal(map[string]any{
+		"object": "whatsapp_business_account",
+		"entry": []map[string]any{{
+			"id": wabaID,
+			"changes": []map[string]any{{
+				"field": "message_template_status_update",
+				"value": map[string]any{
+					"event":                     "REJECTED",
+					"message_template_name":     "order_update",
+					"message_template_language": "en",
+					"reason":                    "NONE",
+				},
+			}},
+		}},
+	})
+	return b
+}
+
+func TestApp_WebhookHandler_TemplateStatusUpdate_SignatureChecked(t *testing.T) {
+	// Template status updates carry no phone number ID; they are routed by
+	// WABA ID, so the accounts of that WABA decide whether a signature is due.
+	app := newAppForWebhook(t, "")
+	acc := createSecretAccount(t, app, "real-secret")
+	body := makeTemplateStatusPayload(acc.BusinessID)
+
+	assert.Equal(t, fasthttp.StatusForbidden, postWebhook(t, app, body, ""), "unsigned")
+	assert.Equal(t, fasthttp.StatusForbidden, postWebhook(t, app, body, signWebhook(body, "WRONG")), "wrong secret")
+	assert.Equal(t, fasthttp.StatusOK, postWebhook(t, app, body, signWebhook(body, "real-secret")), "valid")
+}
+
+func TestApp_WebhookHandler_TemplateStatusUpdate_EncryptedSecret(t *testing.T) {
+	// App Secrets are stored encrypted when an encryption key is configured;
+	// the WABA lookup must decrypt before comparing.
+	app := newAppForWebhook(t, "")
+	app.Config.App.EncryptionKey = "0123456789abcdef0123456789abcdef"
+	enc, err := crypto.Encrypt("real-secret", app.Config.App.EncryptionKey)
+	require.NoError(t, err)
+	acc := createSecretAccount(t, app, enc)
+	body := makeTemplateStatusPayload(acc.BusinessID)
+
+	assert.Equal(t, fasthttp.StatusForbidden, postWebhook(t, app, body, ""), "unsigned")
+	assert.Equal(t, fasthttp.StatusOK, postWebhook(t, app, body, signWebhook(body, "real-secret")), "valid")
 }
