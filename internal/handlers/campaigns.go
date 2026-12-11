@@ -712,7 +712,7 @@ func (a *App) ImportRecipients(r *fastglue.Request) error {
 	}
 
 	if len(recipients) > 0 {
-		if err := tx.Create(&recipients).Error; err != nil {
+		if err := tx.CreateInBatches(&recipients, 1000).Error; err != nil {
 			a.Log.Error("Failed to add recipients", "error", err)
 			return r.SendErrorEnvelope(fasthttp.StatusInternalServerError, "Failed to add recipients", nil, "")
 		}

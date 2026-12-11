@@ -88,6 +88,55 @@ func TestApp_ImportRecipients_DuplicatesInRequest(t *testing.T) {
 	assertRecipientImportCounts(t, decodeRecipientImport(t, req), 1, 1, 1)
 }
 
+func TestApp_ImportRecipients_LargeImport(t *testing.T) {
+	app, campaign := newRecipientImportCampaign(t)
+	// A single INSERT for 6,000 recipients exceeds PostgreSQL's 65,535-parameter limit.
+	const total = 6000
+	recipients := make([]handlers.RecipientRequest, total, total+1)
+	for i := range recipients {
+		recipients[i].PhoneNumber = fmt.Sprintf("1555%07d", i)
+	}
+	recipients = append(recipients, recipients[0])
+	req := recipientImportRequest(t, campaign, recipients)
+	require.NoError(t, app.ImportRecipients(req))
+	assertRecipientImportCounts(t, decodeRecipientImport(t, req), total, 1, total)
+
+	var phones []string
+	require.NoError(t, app.DB.Model(&models.BulkMessageRecipient{}).
+		Where("campaign_id = ?", campaign.ID).Order("phone_number").Pluck("phone_number", &phones).Error)
+	require.Equal(t, total, len(phones))
+	for i, phone := range phones {
+		require.Equal(t, fmt.Sprintf("1555%07d", i), phone, "recipient %d", i)
+	}
+	require.NoError(t, app.DB.First(campaign, "id = ?", campaign.ID).Error)
+	assert.Equal(t, total, campaign.TotalRecipients)
+}
+
+func TestApp_ImportRecipients_LaterBatchFailureRollsBack(t *testing.T) {
+	app, campaign := newRecipientImportCampaign(t)
+	old := createTestRecipient(t, app, campaign.ID, "1234567890", models.MessageStatusDelivered)
+	require.NoError(t, app.DB.Model(campaign).Update("total_recipients", 1).Error)
+
+	recipients := make([]handlers.RecipientRequest, 1001)
+	for i := range recipients {
+		recipients[i].PhoneNumber = fmt.Sprintf("1555%07d", i)
+	}
+	// Reject a row after the first 1,000 valid rows using the database's varchar(255) limit.
+	recipients[1000].RecipientName = strings.Repeat("x", 256)
+	req := recipientImportRequest(t, campaign, recipients)
+	require.NoError(t, app.ImportRecipients(req))
+	require.Equal(t, fasthttp.StatusInternalServerError, testutil.GetResponseStatusCode(req))
+	assert.Contains(t, string(testutil.GetResponseBody(req)), "Failed to add recipients")
+	var rows []models.BulkMessageRecipient
+	require.NoError(t, app.DB.Where("campaign_id = ?", campaign.ID).Find(&rows).Error)
+	require.Equal(t, 1, len(rows))
+	assert.Equal(t, old.ID, rows[0].ID)
+	assert.Equal(t, old.PhoneNumber, rows[0].PhoneNumber)
+	assert.Equal(t, models.MessageStatusDelivered, rows[0].Status)
+	require.NoError(t, app.DB.First(campaign, "id = ?", campaign.ID).Error)
+	assert.Equal(t, 1, campaign.TotalRecipients)
+}
+
 func TestApp_ImportRecipients_RepeatedAndMixedPreserveMetadata(t *testing.T) {
 	app, campaign := newRecipientImportCampaign(t)
 	original := handlers.RecipientRequest{
