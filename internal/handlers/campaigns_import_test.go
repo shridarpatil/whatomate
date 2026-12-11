@@ -177,18 +177,30 @@ func TestApp_ImportRecipients_RepeatedAndMixedPreserveMetadata(t *testing.T) {
 		require.NoError(t, app.ImportRecipients(req))
 		rows = importedRecipients(t, app, campaign.ID, phones...)
 		require.Len(t, rows, len(phones))
-		assert.Equal(t, originalID, rows[0].ID)
-		assert.Equal(t, original.PhoneNumber, rows[0].PhoneNumber)
-		assert.Equal(t, "Original", rows[0].RecipientName)
-		assert.Equal(t, models.JSONB{"1": "Original body"}, rows[0].TemplateParams)
-		assert.Equal(t, models.JSONB{"1": "Original header"}, rows[0].HeaderParams)
-		assert.Equal(t, models.MessageStatusDelivered, rows[0].Status)
-		assert.Equal(t, "existing-message", rows[0].WhatsAppMessageID)
+		// Pick rows by ID, not position: how "+91 98765 43210" sorts against
+		// "2234567890" depends on the database collation (C puts "+" first,
+		// en_US.UTF-8 ignores it), so the row order differs between setups.
+		var kept, created []models.BulkMessageRecipient
+		for _, row := range rows {
+			if row.ID == originalID {
+				kept = append(kept, row)
+			} else {
+				created = append(created, row)
+			}
+		}
+		require.Len(t, kept, 1, "the original recipient must still exist")
+		assert.Equal(t, original.PhoneNumber, kept[0].PhoneNumber)
+		assert.Equal(t, "Original", kept[0].RecipientName)
+		assert.Equal(t, models.JSONB{"1": "Original body"}, kept[0].TemplateParams)
+		assert.Equal(t, models.JSONB{"1": "Original header"}, kept[0].HeaderParams)
+		assert.Equal(t, models.MessageStatusDelivered, kept[0].Status)
+		assert.Equal(t, "existing-message", kept[0].WhatsAppMessageID)
 		if mixed {
-			assert.Equal(t, "New", rows[1].RecipientName)
-			assert.Equal(t, models.JSONB{"1": "New body"}, rows[1].TemplateParams)
-			assert.Equal(t, models.JSONB{"1": "New header"}, rows[1].HeaderParams)
-			assert.Equal(t, models.MessageStatusPending, rows[1].Status)
+			require.Len(t, created, 1)
+			assert.Equal(t, "New", created[0].RecipientName)
+			assert.Equal(t, models.JSONB{"1": "New body"}, created[0].TemplateParams)
+			assert.Equal(t, models.JSONB{"1": "New header"}, created[0].HeaderParams)
+			assert.Equal(t, models.MessageStatusPending, created[0].Status)
 		}
 		assertRecipientImportCounts(t, decodeRecipientImport(t, req), added, 1, len(phones))
 	}
