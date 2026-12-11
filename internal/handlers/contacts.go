@@ -55,6 +55,7 @@ type MessageResponse struct {
 	MediaMimeType    string               `json:"media_mime_type,omitempty"`
 	MediaFilename    string               `json:"media_filename,omitempty"`
 	InteractiveData  models.JSONB         `json:"interactive_data,omitempty"`
+	FlowResponse     models.JSONB         `json:"flow_response,omitempty"`
 	Status           models.MessageStatus `json:"status"`
 	WAMID            string               `json:"wamid"`
 	Error            string               `json:"error_message"`
@@ -429,6 +430,7 @@ func (a *App) buildMessagesResponse(messages []models.Message) []MessageResponse
 			MediaMimeType:   m.MediaMimeType,
 			MediaFilename:   m.MediaFilename,
 			InteractiveData: m.InteractiveData,
+			FlowResponse:    m.FlowResponse,
 			Status:          m.Status,
 			WAMID:           m.WhatsAppMessageID,
 			Error:           m.ErrorMessage,

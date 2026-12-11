@@ -199,7 +199,7 @@ func (a *App) processIncomingMessageFull(phoneNumberID string, msg IncomingTextM
 	if msg.Context != nil && msg.Context.ID != "" {
 		replyToWAMID = msg.Context.ID
 	}
-	a.saveIncomingMessage(account, contact, msg.ID, messageType, messageText, mediaInfo, replyToWAMID)
+	a.saveIncomingMessage(account, contact, msg.ID, messageType, messageText, mediaInfo, replyToWAMID, flowResponseData)
 
 	// Clear chatbot tracking since client has replied
 	a.ClearContactChatbotTracking(contact.ID)
@@ -1550,8 +1550,10 @@ type MediaInfo struct {
 	MediaFilename string
 }
 
-// saveIncomingMessage saves an incoming message to the messages table
-func (a *App) saveIncomingMessage(account *models.WhatsAppAccount, contact *models.Contact, whatsappMsgID, msgType, content string, mediaInfo *MediaInfo, replyToWAMID string) {
+// saveIncomingMessage saves an incoming message to the messages table.
+// flowResponse is the parsed response_json of a WhatsApp Flow submission
+// (nfm_reply), nil for every other message type.
+func (a *App) saveIncomingMessage(account *models.WhatsAppAccount, contact *models.Contact, whatsappMsgID, msgType, content string, mediaInfo *MediaInfo, replyToWAMID string, flowResponse map[string]any) {
 	now := time.Now()
 
 	message := models.Message{
@@ -1582,6 +1584,13 @@ func (a *App) saveIncomingMessage(account *models.WhatsAppAccount, contact *mode
 		message.MediaURL = mediaInfo.MediaURL
 		message.MediaMimeType = mediaInfo.MediaMimeType
 		message.MediaFilename = mediaInfo.MediaFilename
+	}
+
+	// Keep the answers of a WhatsApp Flow submission. They are otherwise only
+	// used for chatbot routing, and the message body is just WhatsApp's
+	// generic "Sent" text.
+	if len(flowResponse) > 0 {
+		message.FlowResponse = models.JSONB(flowResponse)
 	}
 
 	if err := a.DB.Create(&message).Error; err != nil {
@@ -1635,6 +1644,7 @@ func (a *App) saveIncomingMessage(account *models.WhatsAppAccount, contact *mode
 		ReplyToMessageID: replyToMessageIDString(&message),
 		WhatsAppAccount:  account.Name,
 		Direction:        models.DirectionIncoming,
+		FlowResponse:     message.FlowResponse,
 	})
 }
 

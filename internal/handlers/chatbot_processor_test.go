@@ -1,6 +1,7 @@
 package handlers
 
 import (
+	"context"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -9,6 +10,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/shridarpatil/whatomate/internal/config"
 	"github.com/shridarpatil/whatomate/internal/models"
 	"github.com/shridarpatil/whatomate/pkg/whatsapp"
 	"github.com/shridarpatil/whatomate/test/testutil"
@@ -562,7 +564,7 @@ func TestSaveIncomingMessage_TextMessage(t *testing.T) {
 	contact := testutil.CreateTestContact(t, app.DB, org.ID)
 
 	waMsgID := "wamid." + uuid.New().String()[:16]
-	app.saveIncomingMessage(account, contact, waMsgID, "text", "Hello from test", nil, "")
+	app.saveIncomingMessage(account, contact, waMsgID, "text", "Hello from test", nil, "", nil)
 
 	// Verify message was saved
 	var msg models.Message
@@ -593,7 +595,7 @@ func TestSaveIncomingMessage_WithMedia(t *testing.T) {
 		MediaMimeType: "image/jpeg",
 		MediaFilename: "photo.jpg",
 	}
-	app.saveIncomingMessage(account, contact, waMsgID, "image", "Look at this", media, "")
+	app.saveIncomingMessage(account, contact, waMsgID, "image", "Look at this", media, "", nil)
 
 	var msg models.Message
 	require.NoError(t, app.DB.Where("whats_app_message_id = ?", waMsgID).First(&msg).Error)
@@ -629,7 +631,7 @@ func TestSaveIncomingMessage_WithReplyContext(t *testing.T) {
 
 	// Save reply message
 	replyWAMID := "wamid.reply_" + uuid.New().String()[:8]
-	app.saveIncomingMessage(account, contact, replyWAMID, "text", "Reply to your message", nil, originalWAMID)
+	app.saveIncomingMessage(account, contact, replyWAMID, "text", "Reply to your message", nil, originalWAMID, nil)
 
 	var replyMsg models.Message
 	require.NoError(t, app.DB.Where("whats_app_message_id = ?", replyWAMID).First(&replyMsg).Error)
@@ -683,7 +685,7 @@ func TestSaveIncomingMessage_WebhookIncludesReplyToMessageID(t *testing.T) {
 	require.NoError(t, app.DB.Create(&originalMsg).Error)
 
 	replyWAMID := "wamid.reply_" + uuid.New().String()[:8]
-	app.saveIncomingMessage(account, contact, replyWAMID, "text", "Reply to your message", nil, originalWAMID)
+	app.saveIncomingMessage(account, contact, replyWAMID, "text", "Reply to your message", nil, originalWAMID, nil)
 	app.WaitForBackgroundTasks()
 
 	require.NotEmpty(t, rawBody, "webhook should have been called")
@@ -729,7 +731,7 @@ func TestSaveIncomingMessage_WebhookOmitsReplyToMessageIDWhenNotReply(t *testing
 	require.NoError(t, app.DB.Create(webhook).Error)
 
 	waMsgID := "wamid." + uuid.New().String()[:16]
-	app.saveIncomingMessage(account, contact, waMsgID, "text", "Not a reply", nil, "")
+	app.saveIncomingMessage(account, contact, waMsgID, "text", "Not a reply", nil, "", nil)
 	app.WaitForBackgroundTasks()
 
 	require.NotEmpty(t, rawBody, "webhook should have been called")
@@ -753,7 +755,7 @@ func TestSaveIncomingMessage_LongContent(t *testing.T) {
 		longContent += "x"
 	}
 	waMsgID := "wamid." + uuid.New().String()[:16]
-	app.saveIncomingMessage(account, contact, waMsgID, "text", longContent, nil, "")
+	app.saveIncomingMessage(account, contact, waMsgID, "text", longContent, nil, "", nil)
 
 	var dbContact models.Contact
 	require.NoError(t, app.DB.First(&dbContact, contact.ID).Error)
@@ -877,4 +879,98 @@ func TestProcessMarketingPreference_ByBSUID(t *testing.T) {
 	var reloaded models.Contact
 	require.NoError(t, app.DB.First(&reloaded, "id = ?", contact.ID).Error)
 	assert.True(t, reloaded.MarketingOptOut)
+}
+
+// A WhatsApp Flow submission (nfm_reply) arrives with the answers in
+// response_json and a generic body. The answers must survive on the saved
+// message and in the message.incoming webhook, not only in chatbot routing.
+func TestProcessIncomingMessage_FlowSubmissionKeepsAnswers(t *testing.T) {
+	app := newProcessorTestApp(t)
+	if app.Redis == nil {
+		t.Skip("TEST_REDIS_URL not set")
+	}
+	// processIncomingMessageFull looks the account up, which needs a config.
+	app.Config = &config.Config{}
+	org, account := createProcessorTestOrg(t, app)
+
+	// The org is new, so there is no cached webhook list to clear first.
+	t.Cleanup(func() { app.Redis.Del(context.Background(), webhooksCachePrefix+org.ID.String()) })
+	bodies := make(chan []byte, 1)
+	hook := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		b, _ := io.ReadAll(r.Body)
+		bodies <- b
+		w.WriteHeader(http.StatusOK)
+	}))
+	t.Cleanup(hook.Close)
+	require.NoError(t, app.DB.Create(&models.Webhook{
+		BaseModel:      models.BaseModel{ID: uuid.New()},
+		OrganizationID: org.ID,
+		Name:           "flow-response-hook",
+		URL:            hook.URL,
+		Events:         models.StringArray{string(models.WebhookEventMessageIncoming)},
+		IsActive:       true,
+	}).Error)
+
+	// Shape of the message object in Meta's webhook for a Flow submission.
+	waMsgID := "wamid." + uuid.New().String()[:16]
+	var msg IncomingTextMessage
+	require.NoError(t, json.Unmarshal([]byte(`{
+		"from": "919876543210",
+		"id": "`+waMsgID+`",
+		"timestamp": "1765400000",
+		"type": "interactive",
+		"interactive": {
+			"type": "nfm_reply",
+			"nfm_reply": {
+				"name": "flow",
+				"body": "Sent",
+				"response_json": "{\"flow_token\":\"tok_123\",\"full_name\":\"Asha Rao\",\"email\":\"asha@example.com\",\"interests\":[\"pricing\",\"demo\"]}"
+			}
+		}
+	}`), &msg))
+
+	app.processIncomingMessageFull(account.PhoneID, msg, "Asha")
+	app.WaitForBackgroundTasks()
+
+	var saved models.Message
+	require.NoError(t, app.DB.Where("whats_app_message_id = ?", waMsgID).First(&saved).Error)
+	assert.Equal(t, models.MessageType("nfm_reply"), saved.MessageType)
+	assert.Equal(t, "Sent", saved.Content)
+	require.NotNil(t, saved.FlowResponse)
+	assert.Equal(t, "Asha Rao", saved.FlowResponse["full_name"])
+	assert.Equal(t, "asha@example.com", saved.FlowResponse["email"])
+	assert.Equal(t, []any{"pricing", "demo"}, saved.FlowResponse["interests"])
+	assert.Equal(t, "tok_123", saved.FlowResponse["flow_token"])
+
+	select {
+	case b := <-bodies:
+		var payload struct {
+			Event string `json:"event"`
+			Data  struct {
+				MessageID    string         `json:"message_id"`
+				FlowResponse map[string]any `json:"flow_response"`
+			} `json:"data"`
+		}
+		require.NoError(t, json.Unmarshal(b, &payload))
+		assert.Equal(t, string(models.WebhookEventMessageIncoming), payload.Event)
+		assert.Equal(t, saved.ID.String(), payload.Data.MessageID)
+		assert.Equal(t, "Asha Rao", payload.Data.FlowResponse["full_name"])
+		assert.Equal(t, []any{"pricing", "demo"}, payload.Data.FlowResponse["interests"])
+	case <-time.After(5 * time.Second):
+		t.Fatal("message.incoming webhook was not sent")
+	}
+}
+
+// Other message types keep flow_response empty, so the webhook omits it.
+func TestSaveIncomingMessage_NoFlowResponseForText(t *testing.T) {
+	app := newProcessorTestApp(t)
+	org, account := createProcessorTestOrg(t, app)
+	contact := testutil.CreateTestContact(t, app.DB, org.ID)
+
+	waMsgID := "wamid." + uuid.New().String()[:16]
+	app.saveIncomingMessage(account, contact, waMsgID, "text", "Hello", nil, "", nil)
+
+	var saved models.Message
+	require.NoError(t, app.DB.Where("whats_app_message_id = ?", waMsgID).First(&saved).Error)
+	assert.Nil(t, saved.FlowResponse)
 }
