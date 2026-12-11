@@ -86,6 +86,33 @@ func endOfDay(t time.Time) time.Time {
 	return t.Add(24*time.Hour - time.Nanosecond)
 }
 
+// boolOrTrue returns *p, or true when p is nil. Used for request flags such as
+// "enabled" / "is_active" whose column default is true: an omitted field keeps
+// the default, an explicit false is honoured.
+func boolOrTrue(p *bool) bool {
+	return p == nil || *p
+}
+
+// createWithFlag inserts model and makes sure a boolean column tagged
+// `gorm:"default:true"` ends up holding on.
+//
+// GORM replaces a zero-value field that carries a default with that default on
+// INSERT, so a false set on the struct is stored (and written back to the
+// struct) as true. When on is false the column is therefore forced to false in
+// the same transaction as the insert, so the row is never visible as enabled.
+// Callers should set the struct field to on again afterwards.
+func createWithFlag(db *gorm.DB, model any, column string, on bool) error {
+	if on {
+		return db.Create(model).Error
+	}
+	return db.Transaction(func(tx *gorm.DB) error {
+		if err := tx.Create(model).Error; err != nil {
+			return err
+		}
+		return tx.Model(model).Update(column, false).Error
+	})
+}
+
 // findByIDAndOrg fetches a single record scoped by ID and organization.
 // Sends a 404 error envelope on failure and returns the error.
 func findByIDAndOrg[T any](db *gorm.DB, r *fastglue.Request, id, orgID uuid.UUID, label string) (*T, error) {

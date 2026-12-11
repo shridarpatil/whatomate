@@ -643,7 +643,7 @@ func (a *App) CreateKeywordRule(r *fastglue.Request) error {
 		ResponseType    models.ResponseType `json:"response_type"`
 		ResponseContent map[string]any      `json:"response_content"`
 		Priority        int                 `json:"priority"`
-		Enabled         bool                `json:"enabled"`
+		Enabled         *bool               `json:"enabled"`
 	}
 
 	if err := json.Unmarshal(r.RequestCtx.PostBody(), &req); err != nil {
@@ -665,6 +665,9 @@ func (a *App) CreateKeywordRule(r *fastglue.Request) error {
 		req.Name = req.Keywords[0]
 	}
 
+	// Omitted "enabled" keeps the model default of true; false is honoured.
+	isEnabled := boolOrTrue(req.Enabled)
+
 	rule := models.KeywordRule{
 		BaseModel:       models.BaseModel{ID: uuid.New()},
 		OrganizationID:  orgID,
@@ -674,15 +677,16 @@ func (a *App) CreateKeywordRule(r *fastglue.Request) error {
 		ResponseType:    req.ResponseType,
 		ResponseContent: models.JSONB(req.ResponseContent),
 		Priority:        req.Priority,
-		IsEnabled:       req.Enabled,
+		IsEnabled:       isEnabled,
 		CreatedByID:     &userID,
 		UpdatedByID:     &userID,
 	}
 
-	if err := a.DB.Create(&rule).Error; err != nil {
+	if err := createWithFlag(a.DB, &rule, "is_enabled", isEnabled); err != nil {
 		a.Log.Error("Failed to create keyword rule", "error", err)
 		return r.SendErrorEnvelope(fasthttp.StatusInternalServerError, "Failed to create keyword rule", nil, "")
 	}
+	rule.IsEnabled = isEnabled
 
 	// Invalidate cache
 	a.InvalidateKeywordRulesCache(orgID)
@@ -924,10 +928,7 @@ func (a *App) CreateChatbotFlow(r *fastglue.Request) error {
 
 	// Pointer so an omitted "enabled" keeps the model default of true, the
 	// same way UpdateChatbotFlow distinguishes absent from false.
-	isEnabled := true
-	if req.Enabled != nil {
-		isEnabled = *req.Enabled
-	}
+	isEnabled := boolOrTrue(req.Enabled)
 
 	flow := models.ChatbotFlow{
 		BaseModel:         models.BaseModel{ID: uuid.New()},
@@ -946,31 +947,14 @@ func (a *App) CreateChatbotFlow(r *fastglue.Request) error {
 		UpdatedByID:       &userID,
 	}
 
-	tx := a.DB.Begin()
-	if err := tx.Create(&flow).Error; err != nil {
-		tx.Rollback()
+	// getChatbotFlowsCached selects on is_enabled, so a flow that is even
+	// briefly enabled can start matching trigger keywords on live messages;
+	// createWithFlag keeps a disabled flow disabled from the insert onwards.
+	if err := createWithFlag(a.DB, &flow, "is_enabled", isEnabled); err != nil {
 		a.Log.Error("Failed to create flow", "error", err)
 		return r.SendErrorEnvelope(fasthttp.StatusInternalServerError, "Failed to create flow", nil, "")
 	}
-
-	// IsEnabled is tagged `gorm:"default:true"`, and GORM leaves zero-value
-	// fields carrying a default out of the INSERT, so the false set above is
-	// written as the column default. Force it inside the same transaction:
-	// getChatbotFlowsCached selects on is_enabled, so a flow that is briefly
-	// enabled can start matching trigger keywords on live messages.
-	if !isEnabled {
-		if err := tx.Model(&flow).Update("is_enabled", false).Error; err != nil {
-			tx.Rollback()
-			a.Log.Error("Failed to disable flow", "error", err)
-			return r.SendErrorEnvelope(fasthttp.StatusInternalServerError, "Failed to create flow", nil, "")
-		}
-		flow.IsEnabled = false
-	}
-
-	if err := tx.Commit().Error; err != nil {
-		a.Log.Error("Failed to create flow", "error", err)
-		return r.SendErrorEnvelope(fasthttp.StatusInternalServerError, "Failed to create flow", nil, "")
-	}
+	flow.IsEnabled = isEnabled
 
 	// Invalidate cache
 	a.InvalidateChatbotFlowsCache(orgID)
@@ -1212,7 +1196,7 @@ func (a *App) CreateAIContext(r *fastglue.Request) error {
 		StaticContent   string             `json:"static_content"`
 		ApiConfig       models.JSONB       `json:"api_config"`
 		Priority        int                `json:"priority"`
-		Enabled         bool               `json:"enabled"`
+		Enabled         *bool              `json:"enabled"`
 	}
 
 	if err := json.Unmarshal(r.RequestCtx.PostBody(), &req); err != nil {
@@ -1226,6 +1210,9 @@ func (a *App) CreateAIContext(r *fastglue.Request) error {
 		req.ContextType = models.ContextTypeStatic
 	}
 
+	// Omitted "enabled" keeps the model default of true; false is honoured.
+	isEnabled := boolOrTrue(req.Enabled)
+
 	ctx := models.AIContext{
 		BaseModel:       models.BaseModel{ID: uuid.New()},
 		OrganizationID:  orgID,
@@ -1235,15 +1222,16 @@ func (a *App) CreateAIContext(r *fastglue.Request) error {
 		StaticContent:   req.StaticContent,
 		ApiConfig:       req.ApiConfig,
 		Priority:        req.Priority,
-		IsEnabled:       req.Enabled,
+		IsEnabled:       isEnabled,
 		CreatedByID:     &userID,
 		UpdatedByID:     &userID,
 	}
 
-	if err := a.DB.Create(&ctx).Error; err != nil {
+	if err := createWithFlag(a.DB, &ctx, "is_enabled", isEnabled); err != nil {
 		a.Log.Error("Failed to create AI context", "error", err)
 		return r.SendErrorEnvelope(fasthttp.StatusInternalServerError, "Failed to create AI context", nil, "")
 	}
+	ctx.IsEnabled = isEnabled
 
 	// Invalidate cache
 	a.InvalidateAIContextsCache(orgID)
