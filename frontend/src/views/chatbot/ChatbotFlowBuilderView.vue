@@ -1,9 +1,10 @@
 <script setup lang="ts">
-import { ref, computed, onMounted, markRaw, watch } from 'vue'
+import { ref, computed, onMounted, markRaw, watch, nextTick } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRoute, useRouter } from 'vue-router'
 import { useVueFlow, MarkerType, type NodeMouseEvent, type Edge, type EdgeMouseEvent, type Connection } from '@vue-flow/core'
 import { toast } from '@/lib/toast'
+import { renamedButtonId } from '@/lib/whatsappButtons'
 
 import FlowCanvas from '@/components/shared/FlowCanvas.vue'
 import { chatbotService } from '@/services/api'
@@ -339,6 +340,9 @@ function onEdgeUpdate({ edge, connection }: { edge: Edge; connection: Connection
 function onUpdateNode(updated: ChatNode) {
   const node = nodes.value.find((n) => n.id === updated.id)
   if (!node) return
+  const renamed = node.type === 'buttons'
+    ? renamedButtonId(node.data?.config?.buttons || [], updated.config?.buttons || [])
+    : null
   if (updated.type !== node.type) {
     // "Text" nodes flip between v2 message / prompt when the author
     // sets an expected response. Vue Flow keys components off node.type
@@ -350,7 +354,37 @@ function onUpdateNode(updated: ChatNode) {
     label: updated.label,
     config: updated.config,
   }
+  if (renamed) moveButtonEdge(node.id, renamed.from, renamed.to)
   hasUnsavedChanges.value = true
+}
+
+// An edge leaving a buttons node is keyed by the button id: its sourceHandle
+// is saved as the route condition "button:<id>". When the id is edited, move
+// the edge to the new handle; otherwise the line stays drawn but the saved
+// route no longer matches the id WhatsApp sends back, and the bot stops (#441).
+function moveButtonEdge(nodeId: string, fromId: string, toId: string) {
+  const oldHandle = `button:${fromId}`
+  const newHandle = `button:${toId}`
+  const stale = edges.value.filter((e) => e.source === nodeId && e.sourceHandle === oldHandle)
+  if (stale.length === 0) return
+  removeEdges(stale)
+  // Wait for the node to render its new handle before attaching to it.
+  nextTick(() => {
+    addEdges(
+      stale.map((e) => ({
+        id: e.id,
+        source: e.source,
+        target: e.target,
+        sourceHandle: newHandle,
+        targetHandle: e.targetHandle,
+        type: 'default',
+        animated: true,
+        markerEnd: MarkerType.ArrowClosed,
+        label: newHandle,
+      })),
+    )
+    spreadParallelLabels()
+  })
 }
 
 function requestDeleteSelectedNode() {

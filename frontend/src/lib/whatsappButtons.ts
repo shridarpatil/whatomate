@@ -174,3 +174,34 @@ function isAbsoluteHttpUrl(raw?: string): boolean {
   }
   return (parsed.protocol === 'http:' || parsed.protocol === 'https:') && !!parsed.host
 }
+
+/**
+ * Detect a button id edit between two versions of a buttons node's config.
+ *
+ * A flow-builder edge leaving a buttons node is keyed by the button's id
+ * (handle and saved condition `button:<id>`), so when the id is edited the
+ * edge has to follow it, or the line stays drawn while the route no longer
+ * matches the id WhatsApp sends back (#441). Returns the old and new id when
+ * exactly one id changed and the button count is the same; adding, removing
+ * or reordering buttons is not an id edit and returns null. Also returns
+ * null when the new id is already used by another button, so two buttons
+ * never end up sharing one edge.
+ */
+export function renamedButtonId(
+  before: Pick<ButtonConfig, 'id'>[],
+  after: Pick<ButtonConfig, 'id'>[],
+): { from: string; to: string } | null {
+  if (before.length !== after.length) return null
+  let change: { from: string; to: string } | null = null
+  for (let i = 0; i < before.length; i++) {
+    const from = before[i]?.id ?? ''
+    const to = after[i]?.id ?? ''
+    if (from === to) continue
+    if (change) return null
+    change = { from, to }
+  }
+  if (!change) return null
+  const target = change.to
+  if (after.filter((b) => (b?.id ?? '') === target).length > 1) return null
+  return change
+}

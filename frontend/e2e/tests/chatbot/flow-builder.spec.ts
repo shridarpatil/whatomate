@@ -1,5 +1,5 @@
 import { test, expect } from '@playwright/test'
-import { loginAsAdmin } from '../../helpers'
+import { ApiHelper, loginAsAdmin } from '../../helpers'
 import { ChatbotFlowBuilderPage } from '../../pages'
 
 // After the editor refactor the chat flow builder mirrors the IVR editor:
@@ -161,5 +161,65 @@ test.describe('Chatbot Flow Builder - Other node types', () => {
   test('Condition node exposes the expression textarea', async () => {
     await builder.addNode('Condition')
     await expect(builder.page.getByRole('textbox', { name: /^Expression/ })).toBeVisible()
+  })
+})
+
+// #441: an edge leaving a buttons node is saved as "button:<id>". Editing
+// the id used to leave the edge on the old id: still drawn on the canvas,
+// but the saved route no longer matched what WhatsApp sends back, so the
+// bot stopped at that button.
+test.describe('Chatbot Flow Builder - Button id edits', () => {
+  test('editing a button id keeps its connection', async ({ page, request }) => {
+    const api = new ApiHelper(request)
+    await api.loginAsAdmin()
+    const created = await api.post('/api/chatbot/flows', {
+      name: `Button id edit ${Date.now()}`,
+      graph: {
+        version: 2,
+        entry_node: 'menu',
+        nodes: [
+          {
+            id: 'menu', type: 'buttons', label: 'Main menu', position: { x: 100, y: 100 },
+            config: {
+              body: 'How can we help?',
+              buttons: [
+                { id: 'btn_service', title: 'Service', type: 'reply' },
+                { id: 'btn_sales', title: 'Sales', type: 'reply' },
+              ],
+            },
+          },
+          { id: 'svc', type: 'message', label: 'Service reply', position: { x: 450, y: 40 }, config: { body: 'Service' } },
+          { id: 'sales', type: 'message', label: 'Sales reply', position: { x: 450, y: 220 }, config: { body: 'Sales' } },
+        ],
+        edges: [
+          { from: 'menu', to: 'svc', condition: 'button:btn_service' },
+          { from: 'menu', to: 'sales', condition: 'button:btn_sales' },
+        ],
+      },
+    })
+    expect(created.ok()).toBeTruthy()
+    const flowId = (await created.json()).data.id
+
+    try {
+      await loginAsAdmin(page)
+      await page.goto(`/chatbot/flows/${flowId}/edit`)
+      await page.locator('.vue-flow__node').filter({ hasText: 'Main menu' }).click()
+
+      const idInput = page.getByPlaceholder('button_id').first()
+      await expect(idInput).toHaveValue('btn_service')
+      await idInput.fill('btn_service_query')
+      await expect(page.locator('.vue-flow__edge').filter({ hasText: 'button:btn_service_query' })).toHaveCount(1)
+
+      await page.getByRole('button', { name: 'Save flow' }).click()
+      await expect(page.getByText('Flow saved successfully')).toBeVisible()
+
+      const saved = await (await api.get(`/api/chatbot/flows/${flowId}`)).json()
+      const edges: { from: string; to: string; condition: string }[] = saved.data.graph.edges
+      expect(edges).toContainEqual({ from: 'menu', to: 'svc', condition: 'button:btn_service_query' })
+      expect(edges).toContainEqual({ from: 'menu', to: 'sales', condition: 'button:btn_sales' })
+      expect(edges.some((e) => e.condition === 'button:btn_service')).toBe(false)
+    } finally {
+      await api.del(`/api/chatbot/flows/${flowId}`)
+    }
   })
 })

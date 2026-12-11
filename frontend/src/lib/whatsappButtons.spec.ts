@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { nextButtonId, validateWhatsAppButtons } from './whatsappButtons'
+import { nextButtonId, renamedButtonId, validateWhatsAppButtons } from './whatsappButtons'
 import type { ButtonConfig } from '@/types/flow-preview'
 
 // The real callers pass vue-i18n's `t`, which falls back to the second
@@ -130,5 +130,34 @@ describe('validateWhatsAppButtons', () => {
   it('rejects a flow button without a flow id', () => {
     const flow: ButtonConfig = { id: 'btn_1', title: 'Open', type: 'flow' }
     expect(validateWhatsAppButtons([flow], t)).toMatch(/flow/i)
+  })
+})
+
+describe('renamedButtonId', () => {
+  it('returns the old and new id when one id was edited', () => {
+    expect(renamedButtonId([reply('btn_service'), reply('btn_sales')], [reply('btn_service_query'), reply('btn_sales')]))
+      .toEqual({ from: 'btn_service', to: 'btn_service_query' })
+  })
+
+  it('follows an id that was cleared and retyped', () => {
+    expect(renamedButtonId([reply('btn_a')], [reply('')])).toEqual({ from: 'btn_a', to: '' })
+    expect(renamedButtonId([reply('')], [reply('n')])).toEqual({ from: '', to: 'n' })
+  })
+
+  it('ignores title-only edits', () => {
+    expect(renamedButtonId([reply('btn_a', 'Service')], [reply('btn_a', 'Service Query')])).toBeNull()
+  })
+
+  it('ignores adding and removing buttons', () => {
+    expect(renamedButtonId([reply('btn_a'), reply('btn_b')], [reply('btn_b')])).toBeNull()
+    expect(renamedButtonId([reply('btn_a')], [reply('btn_a'), reply('btn_b')])).toBeNull()
+  })
+
+  it('ignores a reorder, where more than one id moves', () => {
+    expect(renamedButtonId([reply('btn_a'), reply('btn_b')], [reply('btn_b'), reply('btn_a')])).toBeNull()
+  })
+
+  it('refuses an id another button already has', () => {
+    expect(renamedButtonId([reply('btn_a'), reply('btn_b')], [reply('btn_b'), reply('btn_b')])).toBeNull()
   })
 })
