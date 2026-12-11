@@ -160,7 +160,7 @@ POST /api/ivr-flows
 | `name` | string | Yes | Flow name |
 | `whatsapp_account` | string | Yes | Name of the WhatsApp account the flow belongs to |
 | `description` | string | No | Flow description |
-| `is_active` | boolean | No | Whether the flow is enabled |
+| `is_active` | boolean | No | Whether the flow is enabled. Defaults to `true` on create; send `false` to create it disabled. |
 | `is_call_start` | boolean | No | Use this flow as the entry point for incoming calls on the account. Setting it unsets any other call-start flow for the same account |
 | `is_outgoing_end` | boolean | No | Run this flow at the end of outgoing calls on the account. Setting it unsets any other on the same account |
 | `menu` | object | No | The v2 flow graph. Validated for structural correctness |
