@@ -1790,6 +1790,7 @@
     "retryFailedError": "Failed to retry failed messages",
     "enterPhoneNumber": "Please enter at least one phone number",
     "addedRecipients": "Added {count} recipients",
+    "recipientsImportResult": "Added {added} recipients, skipped {skipped} duplicates",
     "addRecipientsFailed": "Failed to add recipients",
     "csvEmpty": "CSV file is empty",
     "missingPhoneColumn": "Missing required column: phone_number (or phone, mobile, number)",
