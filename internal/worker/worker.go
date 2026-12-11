@@ -41,12 +41,19 @@ func New(cfg *config.Config, db *gorm.DB, rdb *redis.Client, log logf.Logger) (*
 
 	publisher := queue.NewPublisher(rdb, log)
 
+	// Honour whatsapp.base_url like the API server does, so campaign sends
+	// go to the same Graph API endpoint as every other send.
+	baseURL := ""
+	if cfg != nil {
+		baseURL = cfg.WhatsApp.BaseURL
+	}
+
 	return &Worker{
 		Config:    cfg,
 		DB:        db,
 		Redis:     rdb,
 		Log:       log,
-		WhatsApp:  whatsapp.New(log),
+		WhatsApp:  whatsapp.NewWithBaseURL(log, baseURL),
 		Consumer:  consumer,
 		Publisher: publisher,
 	}, nil
