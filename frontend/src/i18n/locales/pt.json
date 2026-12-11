@@ -1790,6 +1790,7 @@
     "retryFailedError": "Falha ao repetir mensagens com falha",
     "enterPhoneNumber": "Digite pelo menos um número de telefone",
     "addedRecipients": "Adicionados {count} destinatários",
+    "recipientsImportResult": "Added {added} recipients, skipped {skipped} duplicates",
     "addRecipientsFailed": "Falha ao adicionar destinatários",
     "csvEmpty": "O arquivo CSV está vazio",
     "missingPhoneColumn": "Coluna obrigatória ausente: phone_number (ou phone, mobile, number)",
