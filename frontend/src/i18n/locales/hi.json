@@ -1790,6 +1790,7 @@
     "retryFailedError": "विफल",
     "enterPhoneNumber": "फ़ोन भरें",
     "addedRecipients": "{count} जोड़े",
+    "recipientsImportResult": "Added {added} recipients, skipped {skipped} duplicates",
     "addRecipientsFailed": "विफल",
     "csvEmpty": "खाली",
     "missingPhoneColumn": "फ़ोन कॉलम गायब",
