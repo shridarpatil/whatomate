@@ -221,9 +221,11 @@ of duplicate entries skipped. `total_recipients` is the campaign's active recipi
 count after the import.
 
 Repeated imports do not add the same number again, including simultaneous imports.
-Duplicate numbers within one request are also skipped. Comparison ignores surrounding
-whitespace and a leading `+`. The first entry wins, and existing recipients keep
-their names, parameters, and delivery status.
+Duplicate numbers within one request are also skipped. Comparison ignores whitespace
+anywhere in the number and one leading `+`, so `+91 98765 43210` and `919876543210`
+match. Other punctuation and missing country codes are not normalized. Phone numbers
+are stored as supplied. The first entry wins, and existing recipients keep their
+names, parameters, and delivery status.
 
 The same number can belong to different campaigns. Removing a recipient from a
 draft campaign allows you to import that number again. Imports do not remove

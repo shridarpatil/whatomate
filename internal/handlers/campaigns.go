@@ -689,14 +689,17 @@ func (a *App) ImportRecipients(r *fastglue.Request) error {
 		a.Log.Error("Failed to load recipients", "error", err)
 		return r.SendErrorEnvelope(fasthttp.StatusInternalServerError, "Failed to load recipients", nil, "")
 	}
+	phoneKey := func(phone string) string {
+		return strings.TrimPrefix(strings.Join(strings.Fields(phone), ""), "+")
+	}
 	seen := make(map[string]struct{}, len(existingPhones)+len(req.Recipients))
 	for _, phone := range existingPhones {
-		seen[strings.TrimPrefix(strings.TrimSpace(phone), "+")] = struct{}{}
+		seen[phoneKey(phone)] = struct{}{}
 	}
 
 	recipients := make([]models.BulkMessageRecipient, 0, len(req.Recipients))
 	for _, rec := range req.Recipients {
-		phone := strings.TrimPrefix(strings.TrimSpace(rec.PhoneNumber), "+")
+		phone := phoneKey(rec.PhoneNumber)
 		if _, exists := seen[phone]; exists {
 			continue
 		}

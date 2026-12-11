@@ -140,14 +140,15 @@ func TestApp_ImportRecipients_LaterBatchFailureRollsBack(t *testing.T) {
 func TestApp_ImportRecipients_RepeatedAndMixedPreserveMetadata(t *testing.T) {
 	app, campaign := newRecipientImportCampaign(t)
 	original := handlers.RecipientRequest{
-		PhoneNumber: "1234567890", RecipientName: "Original",
+		PhoneNumber: "+91 98765 43210", RecipientName: "Original",
 		TemplateParams: map[string]any{"1": "Original body"},
 		HeaderParams:   map[string]any{"1": "Original header"},
 	}
 	req := recipientImportRequest(t, campaign, []handlers.RecipientRequest{original})
 	require.NoError(t, app.ImportRecipients(req))
-	rows := importedRecipients(t, app, campaign.ID, "1234567890")
+	rows := importedRecipients(t, app, campaign.ID, "91 98765 43210")
 	require.Len(t, rows, 1)
+	assert.Equal(t, original.PhoneNumber, rows[0].PhoneNumber)
 	originalID := rows[0].ID
 	assertRecipientImportCounts(t, decodeRecipientImport(t, req), 1, 0, 1)
 	require.NoError(t, app.DB.Model(&rows[0]).Updates(map[string]any{
@@ -155,13 +156,13 @@ func TestApp_ImportRecipients_RepeatedAndMixedPreserveMetadata(t *testing.T) {
 	}).Error)
 
 	duplicate := handlers.RecipientRequest{
-		PhoneNumber: "1234567890", RecipientName: "Replacement",
+		PhoneNumber: "919876543210", RecipientName: "Replacement",
 		TemplateParams: map[string]any{"1": "Replacement body"},
 		HeaderParams:   map[string]any{"1": "Replacement header"},
 	}
 	for _, mixed := range []bool{false, true} {
 		batch := []handlers.RecipientRequest{duplicate}
-		phones := []string{"1234567890"}
+		phones := []string{"91 98765 43210"}
 		added := 0
 		if mixed {
 			batch = append(batch, handlers.RecipientRequest{
@@ -177,6 +178,7 @@ func TestApp_ImportRecipients_RepeatedAndMixedPreserveMetadata(t *testing.T) {
 		rows = importedRecipients(t, app, campaign.ID, phones...)
 		require.Len(t, rows, len(phones))
 		assert.Equal(t, originalID, rows[0].ID)
+		assert.Equal(t, original.PhoneNumber, rows[0].PhoneNumber)
 		assert.Equal(t, "Original", rows[0].RecipientName)
 		assert.Equal(t, models.JSONB{"1": "Original body"}, rows[0].TemplateParams)
 		assert.Equal(t, models.JSONB{"1": "Original header"}, rows[0].HeaderParams)
@@ -225,6 +227,54 @@ func TestApp_ImportRecipients_LeadingPlusEquivalence(t *testing.T) {
 				assert.Equal(t, tc.existing, rows[0].PhoneNumber)
 			}
 			assertRecipientImportCounts(t, decodeRecipientImport(t, req), tc.added, len(tc.phones)-tc.added, 1)
+		})
+	}
+}
+
+func TestApp_ImportRecipients_PhoneWhitespaceEquivalence(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		existing string
+		phones   []string
+		want     []string
+	}{
+		{"spaced first", "", []string{"+91 98765 43210", "919876543210"}, []string{"+91 98765 43210"}},
+		{"plain first", "", []string{"919876543210", "+91 98765 43210"}, []string{"919876543210"}},
+		{"tabs and newlines", "", []string{"+91\t98765\n43210", "919876543210"}, []string{"+91\t98765\n43210"}},
+		{"Unicode whitespace", "", []string{"+91\u00a098765\u200343210", "919876543210"}, []string{"+91\u00a098765\u200343210"}},
+		{"existing spaced", "+91 98765 43210", []string{"919876543210"}, []string{"+91 98765 43210"}},
+		{"existing plain", "919876543210", []string{"+91 98765 43210"}, []string{"919876543210"}},
+		{"existing Unicode whitespace", "+91\u00a098765\u200343210", []string{"919876543210"}, []string{"+91\u00a098765\u200343210"}},
+		{
+			"distinct numbers and formatting", "",
+			[]string{"919876543210", "919876543211", "9876543210", "00919876543210", "+91-98765-43210", "++919876543210"},
+			[]string{"919876543210", "919876543211", "9876543210", "00919876543210", "+91-98765-43210", "++919876543210"},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			app, campaign := newRecipientImportCampaign(t)
+			added := len(tc.want)
+			if tc.existing != "" {
+				createTestRecipient(t, app, campaign.ID, tc.existing, models.MessageStatusPending)
+				require.NoError(t, app.DB.Model(campaign).Update("total_recipients", 1).Error)
+				added--
+			}
+			batch := make([]handlers.RecipientRequest, len(tc.phones))
+			for i, phone := range tc.phones {
+				batch[i] = handlers.RecipientRequest{PhoneNumber: phone}
+			}
+			for range 2 {
+				req := recipientImportRequest(t, campaign, batch)
+				require.NoError(t, app.ImportRecipients(req))
+				assertRecipientImportCounts(t, decodeRecipientImport(t, req), added, len(batch)-added, len(tc.want))
+				var phones []string
+				require.NoError(t, app.DB.Model(&models.BulkMessageRecipient{}).
+					Where("campaign_id = ?", campaign.ID).Pluck("phone_number", &phones).Error)
+				assert.ElementsMatch(t, tc.want, phones)
+				require.NoError(t, app.DB.First(campaign, "id = ?", campaign.ID).Error)
+				assert.Equal(t, len(tc.want), campaign.TotalRecipients)
+				added = 0
+			}
 		})
 	}
 }
