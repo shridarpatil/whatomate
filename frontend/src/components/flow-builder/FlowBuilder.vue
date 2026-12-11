@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { ref, computed, watch } from 'vue'
+import { indexAfterMove, moveItem } from '@/lib/reorder'
 import { useI18n } from 'vue-i18n'
 import {
   Plus,
@@ -161,6 +162,41 @@ function removeScreen(index: number) {
 function selectScreen(index: number) {
   selectedScreenIndex.value = index
   selectedComponentIndex.value = null
+}
+
+// Screen order matters: the first screen is the one the flow opens on.
+// Navigate actions point at screen ids, so moving a screen never breaks them.
+function moveScreen(from: number, to: number) {
+  if (from === to || to < 0 || to >= screens.value.length) return
+  screens.value = moveItem(screens.value, from, to)
+  selectedScreenIndex.value = indexAfterMove(selectedScreenIndex.value, from, to)
+}
+
+const screenDragFrom = ref<number | null>(null)
+const screenDragOver = ref<number | null>(null)
+
+function onScreenDragStart(index: number, e: DragEvent) {
+  screenDragFrom.value = index
+  if (e.dataTransfer) {
+    e.dataTransfer.effectAllowed = 'move'
+    e.dataTransfer.setData('text/plain', String(index))
+  }
+}
+
+function onScreenDragOver(index: number, e: DragEvent) {
+  if (screenDragFrom.value === null) return
+  e.preventDefault()
+  screenDragOver.value = index
+}
+
+function onScreenDrop(index: number) {
+  if (screenDragFrom.value !== null) moveScreen(screenDragFrom.value, index)
+  onScreenDragEnd()
+}
+
+function onScreenDragEnd() {
+  screenDragFrom.value = null
+  screenDragOver.value = null
 }
 
 function addComponent(type: string) {
@@ -350,14 +386,28 @@ defineExpose({
           <Plus :size="16" />
         </button>
       </header>
-      <div class="scroll-y flex-1 vstack gap-1">
-        <div v-for="(screen, index) in screens" :key="screen.id" class="hstack gap-1">
+      <div class="scroll-y flex-1 vstack gap-1" data-screen-list>
+        <div
+          v-for="(screen, index) in screens"
+          :key="screen.id"
+          class="hstack gap-1"
+          draggable="true"
+          :data-dragging="screenDragFrom === index || undefined"
+          :data-drag-over="(screenDragOver === index && screenDragFrom !== index) || undefined"
+          @dragstart="onScreenDragStart(index, $event)"
+          @dragover="onScreenDragOver(index, $event)"
+          @drop.prevent="onScreenDrop(index)"
+          @dragend="onScreenDragEnd"
+        >
           <button
             type="button"
             class="flex-1 truncate"
             :class="{ ghost: selectedScreenIndex !== index }"
             :aria-current="selectedScreenIndex === index ? 'true' : undefined"
+            aria-keyshortcuts="Alt+ArrowUp Alt+ArrowDown"
             @click="selectScreen(index)"
+            @keydown.alt.up.prevent="moveScreen(index, index - 1)"
+            @keydown.alt.down.prevent="moveScreen(index, index + 1)"
           >
             <GripVertical :size="16" />
             {{ screen.title }}
