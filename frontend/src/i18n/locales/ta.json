@@ -1790,6 +1790,7 @@
     "retryFailedError": "தோல்வியடைந்த செய்திகளை மீண்டும் முயல முடியவில்லை",
     "enterPhoneNumber": "குறைந்தது ஒரு தொலைபேசி எண்ணையாவது உள்ளிடுக",
     "addedRecipients": "{count} பெறுநர்கள் சேர்க்கப்பட்டனர்",
+    "recipientsImportResult": "Added {added} recipients, skipped {skipped} duplicates",
     "addRecipientsFailed": "பெறுநர்களைச் சேர்க்க முடியவில்லை",
     "csvEmpty": "CSV கோப்பு காலியாக உள்ளது",
     "missingPhoneColumn": "தேவையான நெடுவரிசை காணவில்லை: phone_number (அல்லது phone, mobile, number)",
