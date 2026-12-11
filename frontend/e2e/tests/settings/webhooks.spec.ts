@@ -18,14 +18,14 @@ function saveButton(page: Page): Locator {
 }
 
 async function gotoCreateWebhook(page: Page) {
-  await page.getByRole('button', { name: /^Add Webhook$/i }).first().click()
+  await page.getByRole('link', { name: /^Add Webhook$/i }).first().click()
   await page.waitForURL(/\/settings\/webhooks\/new$/)
   await page.waitForLoadState('networkidle')
 }
 
 async function openWebhookDetail(tablePage: TablePage, page: Page, rowText: string) {
   await tablePage.search(rowText)
-  await page.locator('tbody tr .font-medium').getByText(rowText, { exact: true }).first().click()
+  await page.locator('tbody tr strong').getByText(rowText, { exact: true }).first().click()
   await page.waitForURL(/\/settings\/webhooks\/[a-f0-9-]+$/)
   await page.waitForLoadState('networkidle')
 }
@@ -60,8 +60,7 @@ test.describe('Webhooks Management', () => {
     await urlInput(page).fill(webhook.url)
 
     // Select at least one event
-    const checkbox = page.locator('button[role="checkbox"]').first()
-    if (await checkbox.isVisible()) await checkbox.click()
+    await page.getByRole('checkbox').first().check()
 
     await saveButton(page).click()
     await page.waitForURL(/\/settings\/webhooks\/[a-f0-9-]+$/, { timeout: 10000 })
@@ -80,8 +79,7 @@ test.describe('Webhooks Management', () => {
     await gotoCreateWebhook(page)
     await nameInput(page).fill(webhook.name)
     await urlInput(page).fill(webhook.url)
-    const checkbox = page.locator('button[role="checkbox"]').first()
-    if (await checkbox.isVisible()) await checkbox.click()
+    await page.getByRole('checkbox').first().check()
     await saveButton(page).click()
     await page.waitForURL(/\/settings\/webhooks\/[a-f0-9-]+$/, { timeout: 10000 })
     await page.waitForLoadState('networkidle')
@@ -110,8 +108,7 @@ test.describe('Webhooks Management', () => {
     await gotoCreateWebhook(page)
     await nameInput(page).fill(webhook.name)
     await urlInput(page).fill(webhook.url)
-    const checkbox = page.locator('button[role="checkbox"]').first()
-    if (await checkbox.isVisible()) await checkbox.click()
+    await page.getByRole('checkbox').first().check()
     await saveButton(page).click()
     await page.waitForURL(/\/settings\/webhooks\/[a-f0-9-]+$/, { timeout: 10000 })
     await page.waitForLoadState('networkidle')
@@ -132,16 +129,15 @@ test.describe('Webhook Toggle Confirmation', () => {
     await page.goto('/settings/webhooks')
     await page.waitForLoadState('networkidle')
 
-    const toggleSwitch = page.getByRole('switch').first()
-    if (await toggleSwitch.isVisible()) {
-      await toggleSwitch.click()
-      const alertDialog = page.locator('[role="alertdialog"]')
-      const dialogVisible = await alertDialog.isVisible({ timeout: 3000 }).catch(() => false)
-      if (dialogVisible) {
-        const cancelBtn = alertDialog.getByRole('button', { name: /cancel/i })
-        await cancelBtn.click()
-        await alertDialog.waitFor({ state: 'hidden' })
-      }
+    // Only an active webhook asks for confirmation (enabling applies directly)
+    const activeRow = page.locator('tbody tr').filter({ has: page.locator('.badge', { hasText: /^Active$/ }) }).first()
+    if (await activeRow.isVisible()) {
+      await activeRow.getByRole('button', { name: 'More actions' }).click()
+      await activeRow.getByRole('menuitem', { name: 'Disable', exact: true }).click()
+      const alertDialog = page.getByRole('alertdialog')
+      await expect(alertDialog).toBeVisible()
+      await alertDialog.getByRole('button', { name: /cancel/i }).click()
+      await alertDialog.waitFor({ state: 'hidden' })
     }
   })
 })
@@ -159,12 +155,6 @@ test.describe('Webhooks - Table Sorting', () => {
   test('should sort by name', async () => {
     await tablePage.clickColumnHeader('Name')
     const direction = await tablePage.getSortDirection('Name')
-    expect(direction).not.toBeNull()
-  })
-
-  test('should sort by URL', async () => {
-    await tablePage.clickColumnHeader('URL')
-    const direction = await tablePage.getSortDirection('URL')
     expect(direction).not.toBeNull()
   })
 

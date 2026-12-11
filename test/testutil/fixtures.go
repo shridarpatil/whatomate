@@ -1,6 +1,7 @@
 package testutil
 
 import (
+	"sync"
 	"testing"
 	"time"
 
@@ -45,10 +46,21 @@ func WithEmail(email string) UserOption {
 	}
 }
 
+// defaultUserPasswordHash is the bcrypt hash of "password123", computed once.
+// Hashing at DefaultCost takes ~1s under -race, and nearly every handler test
+// creates a user, so rehashing per call pushed the package past the CI timeout.
+var defaultUserPasswordHash = sync.OnceValue(func() string {
+	hash, err := bcrypt.GenerateFromPassword([]byte("password123"), bcrypt.MinCost)
+	if err != nil {
+		panic(err)
+	}
+	return string(hash)
+})
+
 // WithPassword sets the password (bcrypt hashed) for the test user.
 func WithPassword(password string) UserOption {
 	return func(u *models.User) {
-		hash, _ := bcrypt.GenerateFromPassword([]byte(password), bcrypt.DefaultCost)
+		hash, _ := bcrypt.GenerateFromPassword([]byte(password), bcrypt.MinCost)
 		u.PasswordHash = string(hash)
 	}
 }
@@ -86,14 +98,11 @@ func WithFullName(name string) UserOption {
 func CreateTestUser(t *testing.T, db *gorm.DB, orgID uuid.UUID, opts ...UserOption) *models.User {
 	t.Helper()
 
-	hash, err := bcrypt.GenerateFromPassword([]byte("password123"), bcrypt.DefaultCost)
-	require.NoError(t, err)
-
 	user := &models.User{
 		BaseModel:      models.BaseModel{ID: uuid.New()},
 		OrganizationID: orgID,
 		Email:          UniqueEmail("test"),
-		PasswordHash:   string(hash),
+		PasswordHash:   defaultUserPasswordHash(),
 		FullName:       "Test User",
 		IsActive:       true,
 		IsAvailable:    true,

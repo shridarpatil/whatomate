@@ -76,7 +76,14 @@ type UserSettingsRequest struct {
 	EmailNotifications bool `json:"email_notifications"`
 	NewMessageAlerts   bool `json:"new_message_alerts"`
 	CampaignUpdates    bool `json:"campaign_updates"`
+	// CallRingtone picks which sound an incoming call plays, so a call is
+	// distinguishable from a new message. Empty leaves the current choice alone.
+	CallRingtone string `json:"call_ringtone"`
 }
+
+// callRingtones are the sounds an agent can pick for incoming calls. "none"
+// leaves the toast as the only alert.
+var callRingtones = map[string]bool{"ring": true, "beep": true, "none": true}
 
 // ChangePasswordRequest represents the request body for changing password
 type ChangePasswordRequest struct {
@@ -237,9 +244,10 @@ func (a *App) CreateUser(r *fastglue.Request) error {
 		return nil
 	}
 
-	// Validate required fields
-	if req.Email == "" || req.Password == "" || req.FullName == "" {
-		return r.SendErrorEnvelope(fasthttp.StatusBadRequest, "Email, password, and full_name are required", nil, "")
+	// Validate required fields. Password is optional: users without one can
+	// only sign in with SSO.
+	if req.Email == "" || req.FullName == "" {
+		return r.SendErrorEnvelope(fasthttp.StatusBadRequest, "Email and full_name are required", nil, "")
 	}
 
 	// Validate email format
@@ -270,11 +278,15 @@ func (a *App) CreateUser(r *fastglue.Request) error {
 		return r.SendErrorEnvelope(fasthttp.StatusConflict, "Email already exists", nil, "")
 	}
 
-	// Hash password
-	hashedPassword, err := bcrypt.GenerateFromPassword([]byte(req.Password), bcrypt.DefaultCost)
-	if err != nil {
-		a.Log.Error("Failed to hash password", "error", err)
-		return r.SendErrorEnvelope(fasthttp.StatusInternalServerError, "Failed to create user", nil, "")
+	// Hash password (an empty hash means no password login)
+	var hashedPassword []byte
+	if req.Password != "" {
+		var err error
+		hashedPassword, err = bcrypt.GenerateFromPassword([]byte(req.Password), bcrypt.DefaultCost)
+		if err != nil {
+			a.Log.Error("Failed to hash password", "error", err)
+			return r.SendErrorEnvelope(fasthttp.StatusInternalServerError, "Failed to create user", nil, "")
+		}
 	}
 
 	isSuperAdmin := false
@@ -720,10 +732,17 @@ func (a *App) UpdateCurrentUserSettings(r *fastglue.Request) error {
 
 	oldNotif := notificationSettingsSnapshot(user.Settings)
 
+	if req.CallRingtone != "" && !callRingtones[req.CallRingtone] {
+		return r.SendErrorEnvelope(fasthttp.StatusBadRequest, "Unknown call ringtone", nil, "")
+	}
+
 	// Update notification settings
 	user.Settings["email_notifications"] = req.EmailNotifications
 	user.Settings["new_message_alerts"] = req.NewMessageAlerts
 	user.Settings["campaign_updates"] = req.CampaignUpdates
+	if req.CallRingtone != "" {
+		user.Settings["call_ringtone"] = req.CallRingtone
+	}
 
 	if err := a.DB.Save(&user).Error; err != nil {
 		a.Log.Error("Failed to update user settings", "error", err)
@@ -747,6 +766,7 @@ func notificationSettingsSnapshot(settings models.JSONB) map[string]any {
 		"email_notifications": settings["email_notifications"],
 		"new_message_alerts":  settings["new_message_alerts"],
 		"campaign_updates":    settings["campaign_updates"],
+		"call_ringtone":       settings["call_ringtone"],
 	}
 }
 
@@ -869,6 +889,7 @@ type MyOrganizationResponse struct {
 	RoleID         *uuid.UUID `json:"role_id,omitempty"`
 	RoleName       string     `json:"role_name,omitempty"`
 	IsDefault      bool       `json:"is_default"`
+	Logo           string     `json:"logo,omitempty"`
 }
 
 // ListMyOrganizations returns all organizations the current user belongs to
@@ -897,6 +918,7 @@ func (a *App) ListMyOrganizations(r *fastglue.Request) error {
 		if uo.Organization != nil {
 			item.Name = uo.Organization.Name
 			item.Slug = uo.Organization.Slug
+			item.Logo = orgLogo(uo.Organization.Settings)
 		}
 		if uo.Role != nil {
 			item.RoleName = uo.Role.Name

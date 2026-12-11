@@ -4,17 +4,11 @@ import { useI18n } from 'vue-i18n'
 import { webhooksService, type Webhook, type WebhookEvent } from '@/services/api'
 import { useOrganizationsStore } from '@/stores/organizations'
 import { useAuthStore } from '@/stores/auth'
-import { Button } from '@/components/ui/button'
-import { Badge } from '@/components/ui/badge'
-import { Switch } from '@/components/ui/switch'
-import { ScrollArea } from '@/components/ui/scroll-area'
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
-import { PageHeader, DataTable, SearchInput, DeleteConfirmDialog, ConfirmDialog, IconButton, ErrorState, type Column } from '@/components/shared'
-import { toast } from 'vue-sonner'
-import { Plus, Trash2, Pencil, Webhook as WebhookIcon, Play } from 'lucide-vue-next'
+import { PageHeader, DataTable, SearchInput, DeleteConfirmDialog, ConfirmDialog, RowMenu, ErrorState, type Column } from '@/components/shared'
+import { toast } from '@/lib/toast'
+import { Plus, Trash2, Webhook as WebhookIcon, Play, Power } from '@/lib/icons'
 import { getErrorMessage } from '@/lib/api-utils'
-import { formatDate } from '@/lib/utils'
-import { useDebounceFn } from '@vueuse/core'
+import { debounce, formatDate } from '@/lib/utils'
 
 const { t } = useI18n()
 
@@ -44,9 +38,8 @@ const pageSize = 20
 
 const columns = computed<Column<Webhook>[]>(() => [
   { key: 'name', label: t('webhooks.name'), sortable: true },
-  { key: 'url', label: t('webhooks.url'), sortable: true },
-  { key: 'events', label: t('webhooks.events') },
   { key: 'status', label: t('webhooks.status'), sortable: true, sortKey: 'is_active' },
+  { key: 'events', label: t('webhooks.events') },
   { key: 'created', label: t('webhooks.created'), sortable: true, sortKey: 'created_at' },
   { key: 'actions', label: t('common.actions'), align: 'right' },
 ])
@@ -73,7 +66,7 @@ async function fetchWebhooks() {
   finally { isLoading.value = false }
 }
 
-const debouncedSearch = useDebounceFn(() => {
+const debouncedSearch = debounce(() => {
   currentPage.value = 1
   fetchWebhooks()
 }, 300)
@@ -132,12 +125,10 @@ onMounted(() => fetchWebhooks())
 </script>
 
 <template>
-  <div class="flex flex-col h-full bg-[#0a0a0b] light:bg-gray-50">
-    <PageHeader :title="$t('webhooks.title')" :subtitle="$t('webhooks.subtitle')" :icon="WebhookIcon" icon-gradient="bg-gradient-to-br from-indigo-500 to-purple-600 shadow-indigo-500/20" back-link="/settings">
+  <div class="flex flex-col h-full">
+    <PageHeader :title="$t('webhooks.title')" :description="$t('webhooks.subtitle')" :icon="WebhookIcon">
       <template #actions>
-        <RouterLink v-if="canWrite" to="/settings/webhooks/new">
-          <Button variant="outline" size="sm"><Plus class="h-4 w-4 mr-2" />{{ $t('webhooks.addWebhook') }}</Button>
-        </RouterLink>
+        <RouterLink v-if="canWrite" to="/settings/webhooks/new" class="button small"><Plus :size="16" />{{ $t('webhooks.addWebhook') }}</RouterLink>
       </template>
     </PageHeader>
 
@@ -150,58 +141,52 @@ onMounted(() => fetchWebhooks())
       @retry="fetchWebhooks"
     />
 
-    <ScrollArea v-else class="flex-1">
-      <div class="p-6">
-        <div>
-          <Card>
-            <CardHeader>
-              <div class="flex items-center justify-between flex-wrap gap-4">
-                <div>
-                  <CardTitle>{{ $t('webhooks.yourWebhooks') }}</CardTitle>
-                  <CardDescription>{{ $t('webhooks.yourWebhooksDesc') }}</CardDescription>
-                </div>
-                <SearchInput v-model="searchQuery" :placeholder="$t('webhooks.searchWebhooks') + '...'" class="w-64" />
-              </div>
-            </CardHeader>
-            <CardContent>
-              <DataTable :items="webhooks" :columns="columns" :is-loading="isLoading" :empty-icon="WebhookIcon" :empty-title="searchQuery ? $t('webhooks.noMatchingWebhooks') : $t('webhooks.noWebhooksYet')" :empty-description="searchQuery ? $t('webhooks.noMatchingWebhooksDesc') : $t('webhooks.noWebhooksYetDesc')" v-model:sort-key="sortKey" v-model:sort-direction="sortDirection" server-pagination :current-page="currentPage" :total-items="totalItems" :page-size="pageSize" item-name="webhooks" @page-change="handlePageChange">
-                <template #cell-name="{ item: webhook }">
-                  <RouterLink :to="`/settings/webhooks/${webhook.id}`" class="font-medium text-inherit no-underline hover:opacity-80">{{ webhook.name }}</RouterLink>
-                </template>
-                <template #cell-url="{ item: webhook }"><span class="max-w-[200px] truncate text-muted-foreground block">{{ webhook.url }}</span></template>
-                <template #cell-events="{ item: webhook }">
-                  <div class="flex flex-wrap gap-1">
-                    <Badge v-for="event in webhook.events.slice(0, 2)" :key="event" variant="secondary" class="text-xs">{{ getEventLabel(event) }}</Badge>
-                    <Badge v-if="webhook.events.length > 2" variant="outline" class="text-xs">+{{ webhook.events.length - 2 }}</Badge>
-                  </div>
-                </template>
-                <template #cell-status="{ item: webhook }">
-                  <div class="flex items-center gap-2">
-                    <Switch :checked="webhook.is_active" @update:checked="handleToggleWebhook(webhook)" />
-                    <span class="text-sm text-muted-foreground">{{ webhook.is_active ? $t('common.active') : $t('common.inactive') }}</span>
-                  </div>
-                </template>
-                <template #cell-created="{ item: webhook }"><span class="text-muted-foreground">{{ formatDate(webhook.created_at) }}</span></template>
-                <template #cell-actions="{ item: webhook }">
-                  <div class="flex items-center justify-end gap-1">
-                    <IconButton :icon="Play" :label="$t('webhooks.testWebhook')" class="h-8 w-8" :disabled="isTesting === webhook.id" :loading="isTesting === webhook.id" @click="testWebhook(webhook)" />
-                    <RouterLink :to="`/settings/webhooks/${webhook.id}`">
-                      <IconButton :icon="Pencil" :label="$t('common.edit')" class="h-8 w-8" />
-                    </RouterLink>
-                    <IconButton v-if="canDelete" :icon="Trash2" :label="$t('common.delete')" class="h-8 w-8 text-destructive" @click="webhookToDelete = webhook; isDeleteDialogOpen = true" />
-                  </div>
-                </template>
-                <template #empty-action>
-                  <RouterLink v-if="canWrite" to="/settings/webhooks/new">
-                    <Button variant="outline" size="sm"><Plus class="h-4 w-4 mr-2" />{{ $t('webhooks.addWebhook') }}</Button>
-                  </RouterLink>
-                </template>
-              </DataTable>
-            </CardContent>
-          </Card>
+    <div v-else class="flex-1 scroll-y p-4">
+      <article class="card vstack gap-4">
+        <div data-toolbar>
+          <div></div>
+          <SearchInput v-model="searchQuery" :placeholder="$t('webhooks.searchWebhooks')" />
         </div>
-      </div>
-    </ScrollArea>
+        <DataTable :items="webhooks" :columns="columns" :is-loading="isLoading" :empty-icon="WebhookIcon" :empty-title="searchQuery ? $t('webhooks.noMatchingWebhooks') : $t('webhooks.noWebhooksYet')" :empty-description="searchQuery ? $t('webhooks.noMatchingWebhooksDesc') : $t('webhooks.noWebhooksYetDesc')" v-model:sort-key="sortKey" v-model:sort-direction="sortDirection" server-pagination :current-page="currentPage" :total-items="totalItems" :page-size="pageSize" item-name="webhooks" @page-change="handlePageChange">
+          <template #cell-name="{ item: webhook }">
+            <RouterLink :to="`/settings/webhooks/${webhook.id}`"><strong>{{ webhook.name }}</strong></RouterLink>
+            <small class="text-light block truncate">{{ webhook.url }}</small>
+          </template>
+          <template #cell-status="{ item: webhook }">
+            <span class="badge" :data-status="webhook.is_active ? 'success' : 'neutral'">{{ webhook.is_active ? $t('common.active') : $t('common.inactive') }}</span>
+          </template>
+          <template #cell-events="{ item: webhook }">
+            <div class="hstack gap-1 flex-wrap">
+              <span v-for="event in webhook.events.slice(0, 2)" :key="event" class="badge" data-label>{{ getEventLabel(event) }}</span>
+              <span v-if="webhook.events.length > 2" class="badge" data-label :title="webhook.events.slice(2).map(getEventLabel).join(', ')">+{{ webhook.events.length - 2 }}</span>
+            </div>
+          </template>
+          <template #cell-created="{ item: webhook }"><span class="text-light">{{ formatDate(webhook.created_at) }}</span></template>
+          <template #cell-actions="{ item: webhook }">
+            <div class="hstack items-center justify-end gap-1 flex-nowrap">
+              <RouterLink :to="`/settings/webhooks/${webhook.id}`" class="button outline small">{{ $t('common.edit') }}</RouterLink>
+              <RowMenu>
+                <button type="button" role="menuitem" class="ghost" :disabled="isTesting === webhook.id" @click="testWebhook(webhook)">
+                  <Play :size="14" />
+                  {{ $t('webhooks.testWebhook') }}
+                </button>
+                <button v-if="canWrite" type="button" role="menuitem" class="ghost" @click="handleToggleWebhook(webhook)">
+                  <Power :size="14" />
+                  {{ webhook.is_active ? $t('common.disable') : $t('common.enable') }}
+                </button>
+                <button v-if="canDelete" type="button" role="menuitem" class="ghost" data-variant="danger" @click="webhookToDelete = webhook; isDeleteDialogOpen = true">
+                  <Trash2 :size="14" />
+                  {{ $t('common.delete') }}
+                </button>
+              </RowMenu>
+            </div>
+          </template>
+          <template #empty-action>
+            <RouterLink v-if="canWrite" to="/settings/webhooks/new" class="button outline small"><Plus :size="16" />{{ $t('webhooks.addWebhook') }}</RouterLink>
+          </template>
+        </DataTable>
+      </article>
+    </div>
 
     <ConfirmDialog
       v-model:open="isDisableDialogOpen"

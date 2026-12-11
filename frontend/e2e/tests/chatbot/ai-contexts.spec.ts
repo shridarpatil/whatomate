@@ -71,9 +71,12 @@ test.describe('AI Contexts - List View', () => {
     expect(id, 'API seed must succeed').toBeTruthy()
     await aiPage.goto()
 
-    const deleteBtn = page.locator('tbody').getByRole('button', { name: /delete/i }).first()
-    await expect(deleteBtn).toBeVisible({ timeout: 10000 })
-    await deleteBtn.click()
+    // Delete lives in the row's "More actions" menu
+    const firstRow = page.locator('tbody tr').first()
+    const menuBtn = firstRow.getByRole('button', { name: 'More actions' })
+    await expect(menuBtn).toBeVisible({ timeout: 10000 })
+    await menuBtn.click()
+    await firstRow.getByRole('menuitem', { name: 'Delete' }).click()
     await expect(aiPage.alertDialog).toBeVisible({ timeout: 5000 })
     await aiPage.alertDialog.getByRole('button', { name: /Cancel/i }).click()
   })
@@ -88,10 +91,10 @@ test.describe('AI Contexts - Detail Page CRUD', () => {
     await page.goto('/chatbot/ai/new')
     await page.waitForLoadState('networkidle')
 
-    await expect(page.locator('input').first()).toBeVisible()
-    await expect(page.locator('button[role="combobox"]').first()).toBeVisible()
-    await expect(page.locator('textarea').first()).toBeVisible()
-    await expect(page.locator('button[role="switch"]').first()).toBeVisible()
+    await expect(page.locator('main').locator('input').first()).toBeVisible()
+    await expect(page.locator('main').getByRole('combobox').first()).toBeVisible()
+    await expect(page.locator('main').locator('textarea').first()).toBeVisible()
+    await expect(page.locator('main').getByRole('switch').first()).toBeVisible()
   })
 
   test('should create static AI context', async ({ page, request }) => {
@@ -108,14 +111,8 @@ test.describe('AI Contexts - Detail Page CRUD', () => {
     await page.goto('/chatbot/ai/new')
     await page.waitForLoadState('networkidle')
 
-    const typeSelect = page.locator('button[role="combobox"]').first()
-    await typeSelect.click()
-    const apiOption = page.getByRole('option', { name: /api/i })
-    if (await apiOption.isVisible()) {
-      await apiOption.click()
-      await page.waitForTimeout(500)
-      await expect(page.getByText('API URL')).toBeVisible({ timeout: 3000 })
-    }
+    await page.locator('main').getByRole('combobox', { name: 'Type', exact: true }).selectOption('api')
+    await expect(page.getByText('API URL')).toBeVisible({ timeout: 3000 })
   })
 
   test('should edit existing context', async ({ page, request }) => {
@@ -132,7 +129,7 @@ test.describe('AI Contexts - Detail Page CRUD', () => {
       expect(href, 'detail link must be present after API seed').toBeTruthy()
     }
 
-    const nameInput = page.locator('input').first()
+    const nameInput = page.locator('main').locator('input').first()
     expect(await nameInput.isDisabled(), 'admin should have write permission').toBe(false)
 
     const original = await nameInput.inputValue()

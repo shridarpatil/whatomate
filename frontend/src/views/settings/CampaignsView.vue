@@ -1,35 +1,13 @@
 <script setup lang="ts">
 import { ref, onMounted, onUnmounted, computed, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
-import { Button } from '@/components/ui/button'
-import { Badge } from '@/components/ui/badge'
-import { ScrollArea } from '@/components/ui/scroll-area'
-import { Progress } from '@/components/ui/progress'
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from '@/components/ui/select'
 import { campaignsService } from '@/services/api'
 import { wsService } from '@/services/websocket'
-import { toast } from 'vue-sonner'
-import { PageHeader, DataTable, DeleteConfirmDialog, SearchInput, IconButton, ErrorState, DateRangePicker, type Column } from '@/components/shared'
+import { toast } from '@/lib/toast'
+import { PageHeader, DataTable, DeleteConfirmDialog, SearchInput, RowMenu, ErrorState, DateRangePicker, type Column } from '@/components/shared'
+import { campaignTone } from '@/lib/status'
 import { getErrorMessage } from '@/lib/api-utils'
-import {
-  Plus,
-  Pencil,
-  Trash2,
-  Megaphone,
-  Play,
-  Pause,
-  Users,
-  CheckCircle,
-  Clock,
-  AlertCircle,
-} from 'lucide-vue-next'
+import { Plus, Trash2, Megaphone } from '@/lib/icons'
 import { formatDate } from '@/lib/utils'
 import { useSearchPagination } from '@/composables/useSearchPagination'
 import { useDateRange } from '@/composables/useDateRange'
@@ -62,9 +40,8 @@ const isLoading = ref(true)
 
 const columns = computed<Column<Campaign>[]>(() => [
   { key: 'name', label: t('campaigns.campaign'), sortable: true },
-  { key: 'template', label: t('campaigns.template', 'Template') },
   { key: 'status', label: t('campaigns.status'), sortable: true },
-  { key: 'stats', label: t('campaigns.progress') },
+  { key: 'stats', label: t('campaigns.delivery') },
   { key: 'created_at', label: t('campaigns.created'), sortable: true },
   { key: 'actions', label: t('common.actions'), align: 'right' },
 ])
@@ -198,41 +175,30 @@ async function confirmDeleteCampaign() {
   }
 }
 
-function getStatusIcon(status: string) {
-  switch (status) {
-    case 'completed':
-      return CheckCircle
-    case 'running':
-    case 'processing':
-    case 'queued':
-      return Play
-    case 'paused':
-      return Pause
-    case 'scheduled':
-      return Clock
-    case 'failed':
-    case 'cancelled':
-      return AlertCircle
-    default:
-      return Megaphone
-  }
+const isSending = (c: Campaign) => ['running', 'processing', 'queued'].includes(c.status)
+const isEditable = (c: Campaign) => ['draft', 'scheduled'].includes(c.status)
+
+function statusLabel(c: Campaign): string {
+  if (isSending(c)) return t('campaigns.sendingPercent', { percent: getProgressPercentage(c) })
+  if (c.status === 'completed' && c.failed_count > 0) return t('campaigns.completedWithErrors')
+  return t(`campaigns.${c.status}`, c.status)
 }
 
-function getStatusClass(status: string): string {
-  switch (status) {
-    case 'completed':
-      return 'border-green-600 text-green-600'
-    case 'running':
-    case 'processing':
-    case 'queued':
-      return 'border-blue-600 text-blue-600'
-    case 'failed':
-    case 'cancelled':
-      return 'border-destructive text-destructive'
-    default:
-      return ''
-  }
+/** Widths (%) of the read / delivered / sent / failed segments, each counted once. */
+function deliverySegments(c: Campaign) {
+  const total = Math.max(c.total_recipients, 1)
+  const read = c.read_count
+  const delivered = Math.max(c.delivered_count - c.read_count, 0)
+  const sent = Math.max(c.sent_count - c.delivered_count, 0)
+  return [
+    { k: 'read', pct: (read / total) * 100 },
+    { k: 'delivered', pct: (delivered / total) * 100 },
+    { k: 'sent', pct: (sent / total) * 100 },
+    { k: 'failed', pct: (c.failed_count / total) * 100 },
+  ].filter(s => s.pct > 0)
 }
+
+const hasStarted = (c: Campaign) => c.sent_count > 0 || c.failed_count > 0
 
 function getProgressPercentage(campaign: Campaign): number {
   if (campaign.total_recipients === 0) return 0
@@ -242,136 +208,126 @@ function getProgressPercentage(campaign: Campaign): number {
 </script>
 
 <template>
-  <div class="flex flex-col h-full bg-[#0a0a0b] light:bg-gray-50">
+  <div class="flex flex-col h-full">
     <PageHeader
       :title="$t('campaigns.title')"
-      :subtitle="$t('campaigns.subtitle')"
+      :description="$t('campaigns.subtitle')"
       :icon="Megaphone"
-      icon-gradient="bg-gradient-to-br from-rose-500 to-pink-600 shadow-rose-500/20"
     >
       <template #actions>
-        <RouterLink to="/campaigns/new">
-          <Button variant="outline" size="sm">
-            <Plus class="h-4 w-4 mr-2" />
-            {{ $t('campaigns.createCampaign') }}
-          </Button>
+        <RouterLink to="/campaigns/new" class="button small">
+          <Plus :size="16" />
+          {{ $t('campaigns.createCampaign') }}
         </RouterLink>
       </template>
     </PageHeader>
 
     <!-- Campaigns List -->
-    <ScrollArea class="flex-1">
-      <div class="p-6">
-        <div>
-          <Card>
-            <CardHeader>
-              <div class="flex items-center justify-between flex-wrap gap-4">
-                <div>
-                  <CardTitle>{{ $t('campaigns.yourCampaigns') }}</CardTitle>
-                  <CardDescription>{{ $t('campaigns.yourCampaignsDesc') }}</CardDescription>
-                </div>
-                <div class="flex items-center gap-2 flex-wrap">
-                  <Select v-model="filterStatus">
-                    <SelectTrigger class="w-[140px]">
-                      <SelectValue :placeholder="$t('campaigns.allStatuses')" />
-                    </SelectTrigger>
-                    <SelectContent>
-                      <SelectItem v-for="opt in statusOptions" :key="opt.value" :value="opt.value">
-                        {{ opt.label }}
-                      </SelectItem>
-                    </SelectContent>
-                  </Select>
-                  <DateRangePicker
-                    v-model:selected-range="selectedRange"
-                    v-model:custom-date-range="customDateRange"
-                    v-model:is-date-picker-open="isDatePickerOpen"
-                    :format-date-range-display="formatDateRangeDisplay"
-                    @apply-custom="applyCustomRange"
-                  />
-                  <SearchInput v-model="searchQuery" :placeholder="$t('campaigns.searchCampaigns') + '...'" class="w-48" />
-                </div>
-              </div>
-            </CardHeader>
-            <CardContent>
-              <ErrorState
-                v-if="error && !isLoading"
-                :title="$t('campaigns.fetchFailedTitle')"
-                :description="error"
-                :retry-label="$t('common.retry')"
-                @retry="fetchCampaigns"
-              />
-              <DataTable
-                v-else
-                :items="campaigns"
-                :columns="columns"
-                :is-loading="isLoading"
-                :empty-icon="Megaphone"
-                :empty-title="searchQuery ? $t('campaigns.noMatchingCampaigns') : $t('campaigns.noCampaignsYet')"
-                :empty-description="searchQuery ? $t('campaigns.noMatchingCampaignsDesc') : $t('campaigns.noCampaignsYetDesc')"
-                v-model:sort-key="sortKey"
-                v-model:sort-direction="sortDirection"
-                server-pagination
-                :current-page="currentPage"
-                :total-items="totalItems"
-                :page-size="pageSize"
-                item-name="campaigns"
-                @page-change="handlePageChange"
-              >
-                <template #cell-name="{ item: campaign }">
-                  <RouterLink :to="`/campaigns/${campaign.id}`" class="font-medium text-inherit no-underline hover:opacity-80">{{ campaign.name }}</RouterLink>
-                </template>
-                <template #cell-template="{ item: campaign }">
-                  <span class="text-sm text-muted-foreground">{{ campaign.template_name || '—' }}</span>
-                </template>
-                <template #cell-status="{ item: campaign }">
-                  <Badge variant="outline" :class="[getStatusClass(campaign.status), 'text-xs']">
-                    <component :is="getStatusIcon(campaign.status)" class="h-3 w-3 mr-1" />
-                    {{ campaign.status }}
-                  </Badge>
-                </template>
-                <template #cell-stats="{ item: campaign }">
-                  <div class="space-y-1">
-                    <div v-if="campaign.status === 'running' || campaign.status === 'processing'" class="w-32">
-                      <Progress :model-value="getProgressPercentage(campaign)" class="h-1.5" />
-                      <span class="text-xs text-muted-foreground">{{ getProgressPercentage(campaign) }}%</span>
-                    </div>
-                    <div class="flex items-center gap-3 text-xs">
-                      <span title="Recipients"><Users class="h-3 w-3 inline mr-0.5" />{{ campaign.total_recipients }}</span>
-                      <span class="text-green-600" title="Delivered">{{ campaign.delivered_count }}</span>
-                      <span class="text-blue-600" title="Read">{{ campaign.read_count }}</span>
-                      <span v-if="campaign.failed_count > 0" class="text-destructive" title="Failed">{{ campaign.failed_count }}</span>
-                    </div>
-                  </div>
-                </template>
-                <template #cell-created_at="{ item: campaign }">
-                  <span class="text-muted-foreground text-sm">{{ formatDate(campaign.created_at) }}</span>
-                </template>
-                <template #cell-actions="{ item: campaign }">
-                  <div class="flex items-center justify-end gap-1">
-                    <RouterLink :to="`/campaigns/${campaign.id}`"><IconButton :icon="Pencil" :label="$t('campaigns.editCampaign')" class="h-8 w-8" /></RouterLink>
-                    <IconButton
-                      :icon="Trash2"
-                      :label="$t('campaigns.deleteCampaign')"
-                      class="h-8 w-8 text-destructive"
-                      :disabled="campaign.status === 'running' || campaign.status === 'processing'"
-                      @click="openDeleteDialog(campaign)"
-                    />
-                  </div>
-                </template>
-                <template #empty-action>
-                  <RouterLink v-if="!searchQuery" to="/campaigns/new">
-                    <Button variant="outline" size="sm">
-                      <Plus class="h-4 w-4 mr-2" />
-                      {{ $t('campaigns.createCampaign') }}
-                    </Button>
-                  </RouterLink>
-                </template>
-              </DataTable>
-            </CardContent>
-          </Card>
+    <div class="flex-1 scroll-y p-4">
+      <article class="card vstack gap-4">
+        <!-- Filters on the left, search on the right. -->
+        <div data-toolbar>
+          <div>
+            <select class="w-auto" v-model="filterStatus" :aria-label="$t('campaigns.status')">
+              <option v-for="opt in statusOptions" :key="opt.value" :value="opt.value">{{ opt.label }}</option>
+            </select>
+            <DateRangePicker
+              v-model:selected-range="selectedRange"
+              v-model:custom-date-range="customDateRange"
+              v-model:is-date-picker-open="isDatePickerOpen"
+              :format-date-range-display="formatDateRangeDisplay"
+              @apply-custom="applyCustomRange"
+            />
+          </div>
+          <SearchInput v-model="searchQuery" :placeholder="$t('campaigns.searchCampaigns')" />
         </div>
-      </div>
-    </ScrollArea>
+        <ErrorState
+          v-if="error && !isLoading"
+          :title="$t('campaigns.fetchFailedTitle')"
+          :description="error"
+          :retry-label="$t('common.retry')"
+          @retry="fetchCampaigns"
+        />
+        <DataTable
+          v-else
+          :items="campaigns"
+          :columns="columns"
+          :is-loading="isLoading"
+          :empty-icon="Megaphone"
+          :empty-title="searchQuery ? $t('campaigns.noMatchingCampaigns') : $t('campaigns.noCampaignsYet')"
+          :empty-description="searchQuery ? $t('campaigns.noMatchingCampaignsDesc') : $t('campaigns.noCampaignsYetDesc')"
+          v-model:sort-key="sortKey"
+          v-model:sort-direction="sortDirection"
+          server-pagination
+          :current-page="currentPage"
+          :total-items="totalItems"
+          :page-size="pageSize"
+          item-name="campaigns"
+          @page-change="handlePageChange"
+        >
+          <template #cell-name="{ item: campaign }">
+            <RouterLink :to="`/campaigns/${campaign.id}`"><strong>{{ campaign.name }}</strong></RouterLink>
+            <small class="text-light block">
+              {{ campaign.template_name || '—' }} · {{ $t('campaigns.recipientsCount', { count: campaign.total_recipients.toLocaleString() }) }}
+            </small>
+          </template>
+          <template #cell-status="{ item: campaign }">
+            <span class="badge" :data-status="campaignTone(campaign.status, campaign.failed_count)">{{ statusLabel(campaign) }}</span>
+            <small v-if="campaign.status === 'scheduled' && campaign.scheduled_at" class="text-light block">
+              {{ $t('campaigns.startsAt', { date: formatDate(campaign.scheduled_at) }) }}
+            </small>
+          </template>
+          <template #cell-stats="{ item: campaign }">
+            <small v-if="!hasStarted(campaign)" class="text-light">{{ $t('campaigns.notStarted') }}</small>
+            <div v-else>
+              <div
+                data-delivery
+                role="img"
+                :aria-label="$t('campaigns.deliverySummary', { read: campaign.read_count, delivered: campaign.delivered_count, sent: campaign.sent_count, failed: campaign.failed_count, total: campaign.total_recipients })"
+              >
+                <i v-for="seg in deliverySegments(campaign)" :key="seg.k" :data-k="seg.k" :style="{ width: `${seg.pct}%` }"></i>
+              </div>
+              <div data-delivery-legend aria-hidden="true">
+                <span><i data-key="read"></i>{{ $t('campaigns.read') }} {{ campaign.read_count.toLocaleString() }}</span>
+                <span><i data-key="delivered"></i>{{ $t('campaigns.delivered') }} {{ campaign.delivered_count.toLocaleString() }}</span>
+                <span><i data-key="sent"></i>{{ $t('campaigns.sent') }} {{ campaign.sent_count.toLocaleString() }}</span>
+                <span v-if="campaign.failed_count > 0"><i data-key="failed"></i>{{ $t('campaigns.failed') }} {{ campaign.failed_count.toLocaleString() }}</span>
+              </div>
+            </div>
+          </template>
+          <template #cell-created_at="{ item: campaign }">
+            <span class="text-light">{{ formatDate(campaign.created_at) }}</span>
+          </template>
+          <template #cell-actions="{ item: campaign }">
+            <div class="hstack items-center justify-end gap-1 flex-nowrap">
+              <RouterLink :to="`/campaigns/${campaign.id}`" class="button outline small">
+                {{ isEditable(campaign) ? $t('common.edit') : $t('campaigns.viewReport') }}
+              </RouterLink>
+              <RowMenu>
+                <button
+                  type="button"
+                  role="menuitem"
+                  class="ghost"
+                  data-variant="danger"
+                  :disabled="isSending(campaign)"
+                  :title="isSending(campaign) ? $t('campaigns.deleteWhileSending') : undefined"
+                  @click="openDeleteDialog(campaign)"
+                >
+                  <Trash2 :size="14" />
+                  {{ isSending(campaign) ? $t('campaigns.deletePauseFirst') : $t('common.delete') }}
+                </button>
+              </RowMenu>
+            </div>
+          </template>
+          <template #empty-action>
+            <RouterLink v-if="!searchQuery" to="/campaigns/new" class="button outline small">
+              <Plus :size="16" />
+              {{ $t('campaigns.createCampaign') }}
+            </RouterLink>
+          </template>
+        </DataTable>
+      </article>
+    </div>
 
     <DeleteConfirmDialog
       v-model:open="deleteDialogOpen"
@@ -380,7 +336,5 @@ function getProgressPercentage(campaign: Campaign): number {
       :is-submitting="isDeletingCampaign"
       @confirm="confirmDeleteCampaign"
     />
-
-    <!-- Media Preview Dialog -->
   </div>
 </template>
