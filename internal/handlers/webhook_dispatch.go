@@ -37,6 +37,9 @@ type MessageEventData struct {
 	WhatsAppAccount  string             `json:"whatsapp_account"`
 	Direction        models.Direction   `json:"direction,omitempty"`
 	SentByUserID     string             `json:"sent_by_user_id,omitempty"`
+	// FlowResponse holds the answers of a WhatsApp Flow submission
+	// (message_type "nfm_reply"), keyed by field name as WhatsApp sends them.
+	FlowResponse models.JSONB `json:"flow_response,omitempty"`
 }
 
 // ContactEventData represents data for contact events
