@@ -206,3 +206,31 @@ func TestValidateHeaderParamCount_TwoNamed(t *testing.T) {
 	assert.Error(t, err)
 	assert.Contains(t, err.Error(), "at most one variable")
 }
+
+func TestHeaderText(t *testing.T) {
+	assert.Equal(t, "Our Summer sale", HeaderText("TEXT", "Our {{season}} sale", map[string]string{"season": "Summer"}, nil))
+	assert.Equal(t, "Order ORD-1", HeaderText("text", "Order {{1}}", nil, map[string]string{"1": "ORD-1"}), "falls back to body params")
+	assert.Equal(t, "Order {{1}}", HeaderText("TEXT", "Order {{1}}", nil, nil), "unresolved variable is left as is")
+	assert.Equal(t, "Welcome", HeaderText("TEXT", "Welcome", nil, nil))
+	assert.Equal(t, "", HeaderText("IMAGE", "", nil, nil))
+	assert.Equal(t, "", HeaderText("", "", nil, nil))
+}
+
+func TestTemplateMessageData(t *testing.T) {
+	assert.Nil(t, TemplateMessageData("", nil, nil))
+
+	data := TemplateMessageData("Hi", nil, nil)
+	assert.Equal(t, map[string]any{"header": "Hi"}, data)
+
+	buttons := []any{
+		map[string]any{"type": "QUICK_REPLY", "text": "Stop"},
+		map[string]any{"type": "URL", "text": "Track", "url": "https://x.test/o/{{1}}"},
+	}
+	data = TemplateMessageData("", buttons, map[string]string{"1": "ORD-9"})
+	assert.Equal(t, "button", data["type"])
+	got := data["buttons"].([]any)
+	assert.Equal(t, "https://x.test/o/ORD-9", got[1].(map[string]any)["url"])
+	assert.Equal(t, "https://x.test/o/{{1}}", buttons[1].(map[string]any)["url"], "template buttons are not mutated")
+	_, hasHeader := data["header"]
+	assert.False(t, hasHeader)
+}

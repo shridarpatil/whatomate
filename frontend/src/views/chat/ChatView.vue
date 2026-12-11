@@ -2206,6 +2206,10 @@ async function sendMediaMessage() {
                       <em>{{ $t('chat.unsupportedMessage') }}</em>
                     </p>
 
+                    <!-- Template TEXT header (#450) -->
+                    <p v-if="message.message_type === 'template' && message.interactive_data?.header" class="pre-wrap" data-template-header>
+                      <strong>{{ message.interactive_data.header }}</strong>
+                    </p>
                     <!-- Text content (text, button replies and captions) -->
                     <p v-if="getMessageContent(message)" class="pre-wrap">{{ getMessageContent(message) }}</p>
                     <!-- Fallback for media without URL -->
