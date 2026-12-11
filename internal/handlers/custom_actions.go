@@ -27,7 +27,7 @@ type CustomActionRequest struct {
 	Icon         string            `json:"icon"`
 	ActionType   models.ActionType `json:"action_type"` // webhook, url, javascript
 	Config       map[string]any    `json:"config"`
-	IsActive     bool              `json:"is_active"`
+	IsActive     *bool             `json:"is_active"` // pointer: create treats omitted as true, explicit false as false
 	DisplayOrder int               `json:"display_order"`
 }
 
@@ -161,20 +161,23 @@ func (a *App) CreateCustomAction(r *fastglue.Request) error {
 		return r.SendErrorEnvelope(fasthttp.StatusBadRequest, err.Error(), nil, "")
 	}
 
+	isActive := boolOrTrue(req.IsActive)
+
 	action := models.CustomAction{
 		OrganizationID: orgID,
 		Name:           req.Name,
 		Icon:           req.Icon,
 		ActionType:     req.ActionType,
 		Config:         models.JSONB(req.Config),
-		IsActive:       req.IsActive,
+		IsActive:       isActive,
 		DisplayOrder:   req.DisplayOrder,
 	}
 
-	if err := a.DB.Create(&action).Error; err != nil {
+	if err := createWithFlag(a.DB, &action, "is_active", isActive); err != nil {
 		a.Log.Error("Failed to create custom action", "error", err)
 		return r.SendErrorEnvelope(fasthttp.StatusInternalServerError, "Failed to create custom action", nil, "")
 	}
+	action.IsActive = isActive
 
 	a.Log.Info("Custom action created", "action_id", action.ID, "name", action.Name, "type", action.ActionType)
 	return r.SendEnvelope(customActionToResponse(action))
@@ -227,7 +230,8 @@ func (a *App) UpdateCustomAction(r *fastglue.Request) error {
 		configJSON, _ := json.Marshal(req.Config)
 		updates["config"] = configJSON
 	}
-	updates["is_active"] = req.IsActive
+	// Unchanged update behaviour: an omitted is_active deactivates the action.
+	updates["is_active"] = req.IsActive != nil && *req.IsActive
 	updates["display_order"] = req.DisplayOrder
 
 	if err := a.DB.Model(action).Updates(updates).Error; err != nil {
