@@ -7,6 +7,7 @@ import Modal from '@/components/oat/Modal.vue'
 import { toast } from '@/lib/toast'
 import { ShieldCheck, Settings2, ExternalLink, Info, Copy, Check } from '@/lib/icons'
 import { getErrorMessage } from '@/lib/api-utils'
+import { useAuthStore } from '@/stores/auth'
 
 const { t } = useI18n()
 
@@ -18,6 +19,7 @@ interface SSOProvider {
   allow_auto_create: boolean
   default_role: string
   allowed_domains: string
+  display_name?: string
   auth_url?: string
   token_url?: string
   user_info_url?: string
@@ -85,6 +87,7 @@ const editForm = ref({
   allow_auto_create: false,
   default_role: 'agent',
   allowed_domains: '',
+  display_name: '',
   auth_url: '',
   token_url: '',
   user_info_url: ''
@@ -92,12 +95,26 @@ const editForm = ref({
 
 const currentProviderConfig = computed(() => providerConfigs[editingProvider.value])
 
-// Generate redirect URL for OAuth provider configuration
-const redirectUrl = computed(() => {
-  const baseUrl = window.location.origin
+// The redirect URL to register at the provider. The server builds it (from
+// server.public_url, or the request host), so ask it rather than assume the
+// browser's address matches.
+const redirectUrl = ref('')
+
+function browserRedirectUrl(providerKey: string) {
   const basePath = ((window as any).__BASE_PATH__ ?? import.meta.env.BASE_URL ?? '').replace(/\/$/, '')
-  return `${baseUrl}${basePath}/api/auth/sso/${editingProvider.value}/callback`
-})
+  return `${window.location.origin}${basePath}/api/auth/sso/${providerKey}/callback`
+}
+
+async function fetchRedirectUrl(providerKey: string) {
+  redirectUrl.value = ''
+  try {
+    const response = await api.get(`/settings/sso/${providerKey}/callback-url`)
+    if (editingProvider.value === providerKey) redirectUrl.value = response.data.data.callback_url
+  } catch {
+    // Older server without the endpoint: fall back to the browser's address.
+    if (editingProvider.value === providerKey) redirectUrl.value = browserRedirectUrl(providerKey)
+  }
+}
 
 const copiedRedirectUrl = ref(false)
 function copyRedirectUrl() {
@@ -125,6 +142,7 @@ async function fetchProviders() {
 
 function openEditDialog(providerKey: string) {
   editingProvider.value = providerKey
+  fetchRedirectUrl(providerKey)
   const existing = providers.value.find(p => p.provider === providerKey)
 
   editForm.value = {
@@ -134,6 +152,7 @@ function openEditDialog(providerKey: string) {
     allow_auto_create: existing?.allow_auto_create || false,
     default_role: existing?.default_role || 'agent',
     allowed_domains: existing?.allowed_domains || '',
+    display_name: existing?.display_name || '',
     auth_url: existing?.auth_url || '',
     token_url: existing?.token_url || '',
     user_info_url: existing?.user_info_url || ''
@@ -180,6 +199,7 @@ async function saveProvider() {
 
     // Custom provider fields
     if (editingProvider.value === 'custom') {
+      payload.display_name = editForm.value.display_name.trim()
       payload.auth_url = editForm.value.auth_url.trim()
       payload.token_url = editForm.value.token_url.trim()
       payload.user_info_url = editForm.value.user_info_url.trim()
@@ -221,8 +241,40 @@ function getConfiguredProvider(providerKey: string): SSOProvider | undefined {
   return providers.value.find(p => p.provider === providerKey)
 }
 
+// Require SSO: password login only for admins once a provider is enabled.
+const authStore = useAuthStore()
+const canWrite = computed(() => authStore.hasPermission('settings.sso', 'write'))
+const ssoRequired = ref(false)
+const isSavingPolicy = ref(false)
+const hasEnabledProvider = computed(() => providers.value.some(p => p.is_enabled))
+
+async function fetchPolicy() {
+  try {
+    const response = await api.get('/settings/sso-policy')
+    ssoRequired.value = !!response.data.data?.sso_required
+  } catch {
+    // Shown as off; the providers request reports load errors.
+  }
+}
+
+async function saveSSORequired(event: Event) {
+  const value = (event.target as HTMLInputElement).checked
+  isSavingPolicy.value = true
+  try {
+    await api.put('/settings/sso-policy', { sso_required: value })
+    ssoRequired.value = value
+    toast.success(t('common.updatedSuccess', { resource: t('sso.requireSSO') }))
+  } catch (error) {
+    (event.target as HTMLInputElement).checked = ssoRequired.value
+    toast.error(getErrorMessage(error, t('common.failedSave', { resource: t('sso.requireSSO') })))
+  } finally {
+    isSavingPolicy.value = false
+  }
+}
+
 onMounted(() => {
   fetchProviders()
+  fetchPolicy()
 })
 </script>
 
@@ -246,6 +298,24 @@ onMounted(() => {
           <strong class="hstack gap-2"><Info :size="16" /> {{ $t('sso.configuration') }}</strong>
           {{ $t('sso.configurationDesc') }}
         </div>
+
+        <!-- Require SSO -->
+        <article class="card">
+          <label data-field>
+            <span class="hstack justify-between">
+              <strong>{{ $t('sso.requireSSO') }}</strong>
+              <input
+                type="checkbox"
+                role="switch"
+                :checked="ssoRequired"
+                :disabled="!canWrite || isSavingPolicy"
+                @change="saveSSORequired"
+              />
+            </span>
+            <small data-hint>{{ $t('sso.requireSSODesc') }}</small>
+            <small v-if="ssoRequired && !hasEnabledProvider" data-hint>{{ $t('sso.requireSSONoProvider') }}</small>
+          </label>
+        </article>
 
         <!-- Provider Cards -->
         <div class="row">
@@ -347,6 +417,11 @@ onMounted(() => {
 
         <!-- Custom Provider URLs -->
         <template v-if="editingProvider === 'custom'">
+          <label data-field>
+            {{ $t('sso.displayName') }}
+            <input id="display_name" v-model="editForm.display_name" maxlength="100" :placeholder="$t('sso.displayNamePlaceholder')" />
+            <small data-hint>{{ $t('sso.displayNameHint') }}</small>
+          </label>
           <label data-field>
             {{ $t('sso.authUrl') }}
             <input id="auth_url" v-model="editForm.auth_url" :placeholder="$t('sso.authUrlPlaceholder')" />

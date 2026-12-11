@@ -4,6 +4,9 @@ import (
 	"crypto/hmac"
 	"crypto/sha1" //nolint:gosec // SHA-1 is mandated by the coturn TURN REST API (RFC draft)
 	"encoding/base64"
+	"fmt"
+	"net/netip"
+	"net/url"
 	"strconv"
 	"strings"
 	"time"
@@ -12,6 +15,7 @@ import (
 	"github.com/knadh/koanf/providers/env"
 	"github.com/knadh/koanf/providers/file"
 	"github.com/knadh/koanf/v2"
+	"github.com/shridarpatil/whatomate/internal/safehttp"
 )
 
 // Config holds all configuration for the application
@@ -99,20 +103,27 @@ type CallingConfig struct {
 }
 
 type AppConfig struct {
-	Name          string `koanf:"name"`     // Shown on the login page ("Welcome to <name>")
-	LogoURL       string `koanf:"logo_url"` // Login page logo; empty uses the default icon
+	Name          string `koanf:"name"`        // Shown on the login page ("Welcome to <name>")
+	LogoURL       string `koanf:"logo_url"`    // Login page logo; empty uses the default icon
 	Environment   string `koanf:"environment"` // development, staging, production
 	Debug         bool   `koanf:"debug"`
 	EncryptionKey string `koanf:"encryption_key"` // AES-256 key for encrypting secrets at rest
 }
 
 type ServerConfig struct {
-	Host           string `koanf:"host"`
-	Port           int    `koanf:"port"`
-	ReadTimeout    int    `koanf:"read_timeout"`
-	WriteTimeout   int    `koanf:"write_timeout"`
-	BasePath       string `koanf:"base_path"`       // Base path for frontend (e.g., "/whatomate" for proxy pass)
-	AllowedOrigins string `koanf:"allowed_origins"` // Comma-separated list of allowed CORS origins
+	Host         string `koanf:"host"`
+	Port         int    `koanf:"port"`
+	ReadTimeout  int    `koanf:"read_timeout"`
+	WriteTimeout int    `koanf:"write_timeout"`
+	BasePath     string `koanf:"base_path"`  // Base path for frontend (e.g., "/whatomate" for proxy pass)
+	PublicURL    string `koanf:"public_url"` // Public origin users reach the app at (e.g., "https://chat.example.com"); used for SSO callback URLs
+
+	// OutboundAllowCIDRs are private ranges that user- or admin-supplied URLs
+	// (SSO identity providers, webhooks, custom actions) may still reach, e.g.
+	// a self-hosted IdP. Empty = public internet only. Parsed into OutboundAllow.
+	OutboundAllowCIDRs []string       `koanf:"outbound_allow_cidrs"`
+	OutboundAllow      []netip.Prefix `koanf:"-"`
+	AllowedOrigins     string         `koanf:"allowed_origins"` // Comma-separated list of allowed CORS origins
 }
 
 type DatabaseConfig struct {
@@ -223,7 +234,44 @@ func Load(configPath string) (*Config, error) {
 	// Set defaults
 	setDefaults(&cfg)
 
+	publicURL, err := normalizePublicURL(cfg.Server.PublicURL)
+	if err != nil {
+		return nil, err
+	}
+	cfg.Server.PublicURL = publicURL
+
+	allow, err := safehttp.ParseCIDRs(cfg.Server.OutboundAllowCIDRs)
+	if err != nil {
+		return nil, fmt.Errorf("server.outbound_allow_cidrs: %w", err)
+	}
+	cfg.Server.OutboundAllow = allow
+
 	return &cfg, nil
+}
+
+// normalizePublicURL checks server.public_url is a bare http(s) origin
+// (scheme, host, optional port) and drops a trailing slash. A sub-path goes
+// in server.base_path instead, so the two can't disagree.
+func normalizePublicURL(raw string) (string, error) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return "", nil
+	}
+	u, err := url.Parse(raw)
+	if err != nil {
+		return "", fmt.Errorf("server.public_url: %w", err)
+	}
+	switch {
+	case u.Scheme != "http" && u.Scheme != "https":
+		return "", fmt.Errorf("server.public_url must start with http:// or https:// (got %q)", raw)
+	case u.Host == "":
+		return "", fmt.Errorf("server.public_url has no host (got %q)", raw)
+	case u.User != nil:
+		return "", fmt.Errorf("server.public_url must not contain credentials")
+	case (u.Path != "" && u.Path != "/") || u.RawQuery != "" || u.Fragment != "" || u.ForceQuery:
+		return "", fmt.Errorf("server.public_url must be just scheme and host (put a sub-path in server.base_path), got %q", raw)
+	}
+	return u.Scheme + "://" + u.Host, nil
 }
 
 func setDefaults(cfg *Config) {

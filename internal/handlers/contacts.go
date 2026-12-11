@@ -94,6 +94,8 @@ func (a *App) ListContacts(r *fastglue.Request) error {
 	pg := parsePagination(r)
 	search := string(r.RequestCtx.QueryArgs().Peek("search"))
 	tagsParam := string(r.RequestCtx.QueryArgs().Peek("tags"))
+	// assigned=me: contacts assigned to the caller; assigned=none: unassigned contacts.
+	assigned := string(r.RequestCtx.QueryArgs().Peek("assigned"))
 
 	var contacts []models.Contact
 	query := a.ScopeToOrg(a.DB, userID, orgID)
@@ -101,6 +103,13 @@ func (a *App) ListContacts(r *fastglue.Request) error {
 	// Users without contacts:read permission can only see contacts assigned to them
 	// or contacts with an active chat transfer to them
 	query = a.scopeAssignedContact(query, userID, orgID)
+
+	switch assigned {
+	case "me":
+		query = query.Where("assigned_user_id = ?", userID)
+	case "none":
+		query = query.Where("assigned_user_id IS NULL")
+	}
 
 	if search != "" {
 		// Limit search string length to prevent abuse
@@ -1162,7 +1171,7 @@ func (a *App) AssignContact(r *fastglue.Request) error {
 	// If assigning to a user, verify they exist in the same org
 	if req.UserID != nil {
 		var user models.User
-		if err := a.DB.Where("id = ? AND organization_id = ?", req.UserID, orgID).First(&user).Error; err != nil {
+		if err := models.ActiveUsersInOrganization(a.DB, orgID).Where("id = ?", req.UserID).First(&user).Error; err != nil {
 			return r.SendErrorEnvelope(fasthttp.StatusBadRequest, "User not found", nil, "")
 		}
 	}
@@ -1513,7 +1522,7 @@ func (a *App) UpdateContact(r *fastglue.Request) error {
 		updates["assigned_user_id"] = nil
 	} else if req.AssignedUserID != nil {
 		var user models.User
-		if err := a.DB.Where("id = ? AND organization_id = ?", req.AssignedUserID, orgID).First(&user).Error; err != nil {
+		if err := models.ActiveUsersInOrganization(a.DB, orgID).Where("id = ?", req.AssignedUserID).First(&user).Error; err != nil {
 			return r.SendErrorEnvelope(fasthttp.StatusBadRequest, "Assigned user not found", nil, "")
 		}
 		updates["assigned_user_id"] = req.AssignedUserID
