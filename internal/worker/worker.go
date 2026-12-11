@@ -136,6 +136,14 @@ func (w *Worker) HandleRecipientJob(ctx context.Context, job *queue.RecipientJob
 		message.TemplateName = campaign.Template.Name
 		content := templateutil.ReplaceWithJSONBParams(campaign.Template.BodyContent, campaign.Template.BodyContent, job.TemplateParams)
 		message.Content = content
+		// Store the TEXT header and buttons so the chat bubble shows what the
+		// recipient sees (#450, #452). Header lookup mirrors sendTemplateMessage:
+		// the recipient's header params, then the template params.
+		header := templateutil.HeaderText(campaign.Template.HeaderType, campaign.Template.HeaderContent,
+			jsonbToStrings(job.HeaderParams), jsonbToStrings(job.TemplateParams))
+		if data := templateutil.TemplateMessageData(header, campaign.Template.Buttons, nil); data != nil {
+			message.InteractiveData = data
+		}
 		// Store campaign header media so it renders in the chat bubble
 		if campaign.HeaderMediaLocalPath != "" {
 			message.MediaURL = campaign.HeaderMediaLocalPath
@@ -317,4 +325,18 @@ func (w *Worker) Close() error {
 		return w.Consumer.Close()
 	}
 	return nil
+}
+
+// jsonbToStrings flattens a JSONB param map into string values.
+func jsonbToStrings(params models.JSONB) map[string]string {
+	if len(params) == 0 {
+		return nil
+	}
+	out := make(map[string]string, len(params))
+	for k, v := range params {
+		if v != nil {
+			out[k] = fmt.Sprintf("%v", v)
+		}
+	}
+	return out
 }

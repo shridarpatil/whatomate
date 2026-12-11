@@ -668,6 +668,13 @@ func TestApp_SendTemplateMessage(t *testing.T) {
 		assert.Equal(t, "text", p0["type"])
 		assert.Equal(t, "Summer", p0["text"])
 		assert.Equal(t, "season", p0["parameter_name"], "named templates include parameter_name")
+
+		// The resolved header is stored so the chat bubble can show it (#450).
+		var dbMsg models.Message
+		require.NoError(t, app.DB.Where("contact_id = ? AND message_type = ?", contact.ID, models.MessageTypeTemplate).First(&dbMsg).Error)
+		require.NotNil(t, dbMsg.InteractiveData)
+		assert.Equal(t, "Our Summer sale", dbMsg.InteractiveData["header"])
+		assert.Nil(t, dbMsg.InteractiveData["buttons"], "template has no buttons")
 	})
 
 	t.Run("header_params falls back to template_params lookup", func(t *testing.T) {
