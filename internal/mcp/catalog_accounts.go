@@ -22,6 +22,18 @@ func accountBodySchema(required ...string) map[string]any {
 	}, required...)
 }
 
+// accountCreateBodySchema adds copy_credentials_from, which lets a caller
+// that can never read stored secrets add a number under the same Meta
+// system user and app as an existing number.
+func accountCreateBodySchema() map[string]any {
+	s := accountBodySchema("name", "phone_id", "business_id")
+	s["properties"].(map[string]any)["copy_credentials_from"] = setupStr(
+		"ID of an existing WhatsApp account in this organisation (see GET /api/accounts). Its stored access token, " +
+			"app secret, app ID and API version fill any of those fields you leave empty, so the secrets never pass " +
+			"through the caller. Send either access_token or copy_credentials_from.")
+	return s
+}
+
 func init() {
 	registerArea(Area{
 		Key:   "accounts",
@@ -37,9 +49,11 @@ func init() {
 			Permission: "accounts:read"},
 		Entry{Area: "accounts", Method: "POST", Path: "/api/accounts",
 			Summary: "Manually add a WhatsApp number from Meta credentials (legacy break-glass editor). " +
-				"Prefer the onboarding wizard (POST /api/accounts/onboarding/sessions) for new numbers.",
+				"Prefer the onboarding wizard (POST /api/accounts/onboarding/sessions) for new numbers. " +
+				"To add another number that uses the same Meta token and app as an existing one, send copy_credentials_from " +
+				"with that account's ID instead of access_token/app_secret.",
 			Permission:  "accounts:write",
-			Body:        accountBodySchema("name", "phone_id", "business_id", "access_token"),
+			Body:        accountCreateBodySchema(),
 			SideEffects: "Stores Meta credentials for the organisation."},
 		Entry{Area: "accounts", Method: "GET", Path: "/api/accounts/{id}",
 			Summary: "Get one WhatsApp number's settings.", Permission: "accounts:read"},

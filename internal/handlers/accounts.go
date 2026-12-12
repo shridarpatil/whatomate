@@ -34,6 +34,10 @@ type AccountRequest struct {
 	MarketingMessagesLiteOnboarded bool   `json:"marketing_messages_lite_onboarded"`
 	MarketingMessagesLiteEnabled   bool   `json:"marketing_messages_lite_enabled"`
 	BusinessCallingEnabled         bool   `json:"business_calling_enabled"`
+	// CopyCredentialsFrom (create only) names another account of the same
+	// organisation whose stored token, app secret, app ID and API version fill
+	// any of those fields left empty.
+	CopyCredentialsFrom string `json:"copy_credentials_from"`
 }
 
 // AccountResponse represents the response for an account (without sensitive data)
@@ -100,10 +104,13 @@ func (a *App) CreateAccount(r *fastglue.Request) error {
 	if err := a.decodeRequest(r, &req); err != nil {
 		return nil
 	}
+	if err := a.applyCopiedCredentials(r, orgID, &req); err != nil {
+		return nil
+	}
 
 	// Validate required fields
 	if req.Name == "" || req.PhoneID == "" || req.BusinessID == "" || req.AccessToken == "" {
-		return r.SendErrorEnvelope(fasthttp.StatusBadRequest, "Name, phone_id, business_id, and access_token are required", nil, "")
+		return r.SendErrorEnvelope(fasthttp.StatusBadRequest, "Name, phone_id, business_id, and access_token (or copy_credentials_from) are required", nil, "")
 	}
 	if req.MarketingMessagesLiteEnabled && !req.MarketingMessagesLiteOnboarded {
 		return r.SendErrorEnvelope(fasthttp.StatusBadRequest, "Marketing Messages Lite routing can only be enabled after onboarding requirements are confirmed", nil, "")
