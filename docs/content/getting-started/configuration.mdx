@@ -18,6 +18,7 @@ name = "Whatomate"
 environment = "development"   # development, staging, production
 debug = true
 encryption_key = ""           # AES-256 key (32+ chars) for encrypting secrets at rest. Required in production.
+disable_registration = false  # true: refuse /register?org=<id>; admins create users
 
 [server]
 host = "0.0.0.0"
@@ -138,6 +139,7 @@ full_name = "Admin"
 | `environment` | yes | `development` \| `staging` \| `production`. Sets debug behavior, forces `cookie.secure=true` in production. |
 | `debug` | no | Verbose logging. |
 | `encryption_key` | **production** | AES-256 key used to encrypt access tokens, SSO client secrets, and other secrets at rest in the DB. Must be 32+ chars. Lose it and you lose stored credentials. |
+| `disable_registration` | no | Default `false`. Self-registration at `/register?org=<organization-id>` adds the new user to that organization with its default role. The organization ID never expires, can't be revoked and is visible to every member, so a removed user can sign up again with another email. Set `true` when admins create all users. Env: `WHATOMATE_APP__DISABLE_REGISTRATION=true`. |
 
 ### `[server]`
 
