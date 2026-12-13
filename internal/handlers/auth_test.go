@@ -199,6 +199,30 @@ func TestApp_Register_Success(t *testing.T) {
 	assert.True(t, userOrg.IsDefault)
 }
 
+func TestApp_Register_Disabled(t *testing.T) {
+	app := newTestApp(t)
+	app.Config.App.DisableRegistration = true
+	org := testutil.CreateTestOrganization(t, app.DB)
+	testutil.CreateTestRoleExact(t, app.DB, org.ID, "agent", true, true, nil)
+	email := testutil.UniqueEmail("register-disabled")
+
+	req := testutil.NewJSONRequest(t, map[string]any{
+		"email":           email,
+		"password":        "securepassword123",
+		"full_name":       "Blocked User",
+		"organization_id": org.ID.String(),
+	})
+
+	err := app.Register(req)
+	require.NoError(t, err)
+	assert.Equal(t, fasthttp.StatusForbidden, testutil.GetResponseStatusCode(req))
+	assert.Empty(t, testutil.GetResponseCookie(req, "whm_access"))
+
+	var count int64
+	require.NoError(t, app.DB.Model(&models.User{}).Where("email = ?", email).Count(&count).Error)
+	assert.Zero(t, count, "no user should be created when registration is disabled")
+}
+
 func TestApp_Register_EmailAlreadyExists_WrongPassword(t *testing.T) {
 	app := newTestApp(t)
 	org := testutil.CreateTestOrganization(t, app.DB)
