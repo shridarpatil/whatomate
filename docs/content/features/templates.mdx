@@ -70,8 +70,12 @@ Templates with an `IMAGE`, `VIDEO`, or `DOCUMENT` header require a **sample medi
 The lifecycle of a template is **Draft → Pending → Approved (or Rejected)**:
 
 1. **Create** — fill in the editor and click **Save**. The template lands in your local DB as `DRAFT`. It is not visible to Meta yet, and cannot be used to send messages.
-2. **Publish** — click **Publish**. Whatomate submits the template (including any media handle) to Meta and the status becomes `PENDING`.
-3. **Meta reviews** — typically minutes to 24 hours. The status updates to `APPROVED` or `REJECTED` on the next sync.
+2. **Publish** — click **Publish**. Whatomate submits the template (including any media handle) to Meta and stores the status Meta returns. That is usually `PENDING`, but Meta can reject a template at once (for example when it disagrees with the category) or approve some authentication templates at once.
+3. **Meta reviews** — typically minutes to 24 hours. The status changes to `APPROVED` or `REJECTED` when Meta sends the `message_template_status_update` webhook, or when you click **Sync from Meta**.
+
+<Aside type="caution">
+  Status changes only arrive on their own if your Meta app subscribes to the `message_template_status_update` webhook field. See [Webhook Fields](/whatomate/api-reference/webhooks#webhook-fields).
+</Aside>
 4. **Republish** — only `DRAFT` and `REJECTED` templates can be edited and republished. Approved templates are locked except for the body of `MARKETING` and `UTILITY` categories (Meta limits which fields are editable post-approval).
 
 If publish fails with "Template has IMAGE header but no media file has been uploaded", the upload either wasn't completed or wasn't saved — go back to step 4 of [Uploading a sample](#uploading-a-sample).

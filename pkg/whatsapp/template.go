@@ -28,7 +28,7 @@ type TemplateSubmission struct {
 }
 
 // SubmitTemplate submits a template to Meta's API (creates new or updates existing)
-func (c *Client) SubmitTemplate(ctx context.Context, account *Account, template *TemplateSubmission) (string, error) {
+func (c *Client) SubmitTemplate(ctx context.Context, account *Account, template *TemplateSubmission) (*TemplateResponse, error) {
 	// If MetaTemplateID is set, this is an update to existing template
 	isUpdate := template.MetaTemplateID != ""
 	var url string
@@ -48,7 +48,7 @@ func (c *Client) SubmitTemplate(ctx context.Context, account *Account, template 
 	} else {
 		components, compErr = c.buildStandardComponents(template)
 		if compErr != nil {
-			return "", compErr
+			return nil, compErr
 		}
 	}
 
@@ -87,22 +87,22 @@ func (c *Client) SubmitTemplate(ctx context.Context, account *Account, template 
 	respBody, err := c.doRequest(ctx, http.MethodPost, url, payload, account.AccessToken)
 	if err != nil {
 		c.Log.Error("Failed to "+action+" template", "error", err, "name", template.Name)
-		return "", err
+		return nil, err
 	}
 
 	// For updates, return existing ID; for creates, parse response for new ID
 	if isUpdate {
 		c.Log.Info("Template updated", "template_id", template.MetaTemplateID, "name", template.Name)
-		return template.MetaTemplateID, nil
+		return &TemplateResponse{ID: template.MetaTemplateID}, nil
 	}
 
 	var result TemplateResponse
 	if err := json.Unmarshal(respBody, &result); err != nil {
-		return "", fmt.Errorf("failed to parse response: %w", err)
+		return nil, fmt.Errorf("failed to parse response: %w", err)
 	}
 
-	c.Log.Info("Template submitted", "template_id", result.ID, "name", template.Name)
-	return result.ID, nil
+	c.Log.Info("Template submitted", "template_id", result.ID, "name", template.Name, "status", result.Status)
+	return &result, nil
 }
 
 // buildAuthComponents builds Meta API components for AUTHENTICATION templates.
@@ -386,23 +386,34 @@ func (c *Client) buildStandardComponents(template *TemplateSubmission) ([]map[st
 	return components, nil
 }
 
-// FetchTemplates fetches all templates from Meta's API
+// maxTemplatePages caps how many pages FetchTemplates reads. At 100 templates
+// a page this is well above the most templates Meta lets one WABA have.
+const maxTemplatePages = 100
+
+// FetchTemplates fetches all templates from Meta's API, following
+// paging.next until the last page.
 func (c *Client) FetchTemplates(ctx context.Context, account *Account) ([]MetaTemplate, error) {
 	url := fmt.Sprintf("%s?fields=id,name,language,category,status,components,quality_score,quality_rating&limit=100", c.buildTemplatesURL(account))
 
-	respBody, err := c.doRequest(ctx, http.MethodGet, url, nil, account.AccessToken)
-	if err != nil {
-		c.Log.Error("Failed to fetch templates", "error", err)
-		return nil, err
+	var templates []MetaTemplate
+	for page := 1; url != "" && page <= maxTemplatePages; page++ {
+		respBody, err := c.doRequest(ctx, http.MethodGet, url, nil, account.AccessToken)
+		if err != nil {
+			c.Log.Error("Failed to fetch templates", "error", err, "page", page)
+			return nil, err
+		}
+
+		var result TemplateListResponse
+		if err := json.Unmarshal(respBody, &result); err != nil {
+			return nil, fmt.Errorf("failed to parse response: %w", err)
+		}
+
+		templates = append(templates, result.Data...)
+		url = result.Paging.Next
 	}
 
-	var result TemplateListResponse
-	if err := json.Unmarshal(respBody, &result); err != nil {
-		return nil, fmt.Errorf("failed to parse response: %w", err)
-	}
-
-	c.Log.Info("Fetched templates from Meta", "count", len(result.Data))
-	return result.Data, nil
+	c.Log.Info("Fetched templates from Meta", "count", len(templates))
+	return templates, nil
 }
 
 // DeleteTemplate deletes a template from Meta's API

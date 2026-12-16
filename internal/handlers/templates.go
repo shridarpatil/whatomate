@@ -399,41 +399,67 @@ func (a *App) SubmitTemplate(r *fastglue.Request) error {
 	isUpdate := template.MetaTemplateID != ""
 
 	// Submit template to Meta
-	metaTemplateID, submitErr := a.submitTemplateToMeta(account, template)
+	result, submitErr := a.submitTemplateToMeta(account, template)
 	if submitErr != nil {
 		a.Log.Error("Failed to submit template to Meta", "error", submitErr)
 		return r.SendErrorEnvelope(fasthttp.StatusBadGateway, "Failed to submit template to Meta: "+submitErr.Error(), nil, "")
 	}
-	template.MetaTemplateID = metaTemplateID
 
-	// Update template status
-	// Both new submissions and updates go to PENDING for approval
-	message := "Template submitted to Meta for approval"
-	if isUpdate {
-		message = "Template updated and pending re-approval"
+	// A create returns the template's first status. Meta can reject a
+	// template at once while it checks the category, or approve some
+	// authentication templates at once. No review follows then, so this
+	// status may be the only one we get. An edit returns no status and goes
+	// back to review.
+	newStatus := string(models.TemplateStatusPending)
+	if result.Status != "" {
+		newStatus = strings.ToUpper(result.Status)
 	}
-	template.Status = "PENDING"
 
-	if err := a.DB.Save(template).Error; err != nil {
-		a.Log.Error("Failed to update template after submission", "error", err)
+	// Set the status only if it is still the one we read. A status webhook
+	// for this template can arrive while we wait for Meta's reply, and its
+	// status is newer than the one in the reply.
+	saved := a.DB.Model(&models.Template{}).
+		Where("id = ? AND status = ?", template.ID, oldStatus).
+		Updates(map[string]any{"meta_template_id": result.ID, "status": newStatus})
+	if saved.Error == nil && saved.RowsAffected == 0 {
+		saved = a.DB.Model(&models.Template{}).
+			Where("id = ?", template.ID).
+			Update("meta_template_id", result.ID)
+	}
+	if saved.Error != nil {
+		a.Log.Error("Failed to update template after submission", "error", saved.Error)
 		return r.SendErrorEnvelope(fasthttp.StatusInternalServerError, "Template submitted but failed to update local record", nil, "")
+	}
+	if err := a.DB.First(template, "id = ?", template.ID).Error; err != nil {
+		a.Log.Error("Failed to reload template after submission", "error", err)
+		return r.SendErrorEnvelope(fasthttp.StatusInternalServerError, "Template submitted but failed to reload local record", nil, "")
+	}
+
+	message := "Template submitted to Meta for approval"
+	switch {
+	case template.Status == string(models.TemplateStatusRejected):
+		message = "Meta rejected the template"
+	case template.Status == string(models.TemplateStatusApproved):
+		message = "Meta approved the template"
+	case isUpdate:
+		message = "Template updated and pending re-approval"
 	}
 
 	a.logAudit(orgID, userID,
 		"template", template.ID, models.AuditActionUpdated, nil, nil,
-		map[string]any{"field": "published", "old_value": oldStatus, "new_value": "PENDING"},
+		map[string]any{"field": "published", "old_value": oldStatus, "new_value": template.Status},
 	)
 
 	return r.SendEnvelope(map[string]any{
 		"message":          message,
-		"meta_template_id": metaTemplateID,
+		"meta_template_id": template.MetaTemplateID,
 		"status":           template.Status,
 		"template":         templateToResponse(*template),
 	})
 }
 
 // submitTemplateToMeta submits a template to Meta's API (creates new or updates existing)
-func (a *App) submitTemplateToMeta(account *models.WhatsAppAccount, template *models.Template) (string, error) {
+func (a *App) submitTemplateToMeta(account *models.WhatsAppAccount, template *models.Template) (*whatsapp.TemplateResponse, error) {
 	waAccount := a.toWhatsAppAccount(account)
 
 	submission := &whatsapp.TemplateSubmission{
