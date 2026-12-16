@@ -16,6 +16,7 @@ import (
 	"github.com/shridarpatil/whatomate/internal/contactutil"
 	"github.com/shridarpatil/whatomate/internal/models"
 	"github.com/shridarpatil/whatomate/pkg/whatsapp"
+	"gorm.io/gorm"
 )
 
 func redactURLForLog(raw string) string {
@@ -131,6 +132,9 @@ type IncomingTextMessage struct {
 			Type  string `json:"type,omitempty"`
 		} `json:"phones,omitempty"`
 	} `json:"contacts,omitempty"`
+	// Referral is set when the user sent this message from a
+	// Click-to-WhatsApp ad or post.
+	Referral *whatsapp.Referral `json:"referral,omitempty"`
 }
 
 // storeContactBSUID saves the contact's BSUID when it is provided and changed.
@@ -143,6 +147,57 @@ func (a *App) storeContactBSUID(contact *models.Contact, bsuid string) {
 		return
 	}
 	contact.BSUID = bsuid
+}
+
+// storeAdReferral saves an ad referral as the contact's latest one, in
+// metadata.ad_referral. It merges into the jsonb column, so other metadata
+// keys are kept even if they change at the same time.
+func (a *App) storeAdReferral(contact *models.Contact, referral *whatsapp.Referral) {
+	if referral == nil {
+		return
+	}
+	adReferral := contactAdReferral(referral, time.Now())
+	data, err := json.Marshal(adReferral)
+	if err != nil {
+		a.Log.Error("Failed to encode ad referral", "error", err, "contact_id", contact.ID)
+		return
+	}
+	err = a.DB.Model(contact).Update("metadata",
+		gorm.Expr("COALESCE(metadata, '{}'::jsonb) || jsonb_build_object('ad_referral', ?::jsonb)", string(data)),
+	).Error
+	if err != nil {
+		a.Log.Error("Failed to store ad referral", "error", err, "contact_id", contact.ID)
+		return
+	}
+	if contact.Metadata == nil {
+		contact.Metadata = models.JSONB{}
+	}
+	contact.Metadata["ad_referral"] = adReferral
+}
+
+// contactAdReferral is the flat copy of a referral kept on the contact, so
+// the contact panel shows one row per field. It leaves out the ad's image
+// and video URLs because they are signed CDN links that expire. The
+// message keeps the full referral.
+func contactAdReferral(referral *whatsapp.Referral, receivedAt time.Time) map[string]any {
+	adReferral := map[string]any{"received_at": receivedAt.UTC().Format(time.RFC3339)}
+	set := func(key, value string) {
+		if value != "" {
+			adReferral[key] = value
+		}
+	}
+	set("source_type", referral.SourceType)
+	set("source_id", referral.SourceID)
+	set("source_url", referral.SourceURL)
+	set("headline", referral.Headline)
+	set("body", referral.Body)
+	set("media_type", referral.MediaType)
+	set("ctwa_clid", referral.CtwaClid)
+	if referral.WelcomeMessage != nil {
+		set("welcome_message", referral.WelcomeMessage.Text)
+	}
+	set("ref", referral.Ref)
+	return adReferral
 }
 
 // processIncomingMessageFull processes incoming WhatsApp messages with chatbot logic
@@ -175,6 +230,7 @@ func (a *App) processIncomingMessageFull(phoneNumberID string, msg IncomingTextM
 	}
 
 	a.storeContactBSUID(contact, msg.FromUserID)
+	a.storeAdReferral(contact, msg.Referral)
 
 	// Dispatch webhook if new contact was created
 	if isNewContact {
@@ -199,7 +255,7 @@ func (a *App) processIncomingMessageFull(phoneNumberID string, msg IncomingTextM
 	if msg.Context != nil && msg.Context.ID != "" {
 		replyToWAMID = msg.Context.ID
 	}
-	a.saveIncomingMessage(account, contact, msg.ID, messageType, messageText, mediaInfo, replyToWAMID)
+	a.saveIncomingMessage(account, contact, msg.ID, messageType, messageText, mediaInfo, replyToWAMID, msg.Referral)
 
 	// Clear chatbot tracking since client has replied
 	a.ClearContactChatbotTracking(contact.ID)
@@ -1551,7 +1607,7 @@ type MediaInfo struct {
 }
 
 // saveIncomingMessage saves an incoming message to the messages table
-func (a *App) saveIncomingMessage(account *models.WhatsAppAccount, contact *models.Contact, whatsappMsgID, msgType, content string, mediaInfo *MediaInfo, replyToWAMID string) {
+func (a *App) saveIncomingMessage(account *models.WhatsAppAccount, contact *models.Contact, whatsappMsgID, msgType, content string, mediaInfo *MediaInfo, replyToWAMID string, referral *whatsapp.Referral) {
 	now := time.Now()
 
 	message := models.Message{
@@ -1575,6 +1631,11 @@ func (a *App) saveIncomingMessage(account *models.WhatsAppAccount, contact *mode
 		} else {
 			a.Log.Warn("Reply-to message not found", "reply_to_wamid", replyToWAMID)
 		}
+	}
+
+	// Keep the ad referral exactly as Meta sent it.
+	if referral != nil {
+		message.Metadata = models.JSONB{"referral": referral}
 	}
 
 	// Add media fields if present
@@ -1635,6 +1696,7 @@ func (a *App) saveIncomingMessage(account *models.WhatsAppAccount, contact *mode
 		ReplyToMessageID: replyToMessageIDString(&message),
 		WhatsAppAccount:  account.Name,
 		Direction:        models.DirectionIncoming,
+		Referral:         referral,
 	})
 }
 

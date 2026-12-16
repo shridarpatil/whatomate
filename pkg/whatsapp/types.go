@@ -177,6 +177,31 @@ type WebhookMessage struct {
 	Audio       *WebhookMedia          `json:"audio,omitempty"`
 	Video       *WebhookMedia          `json:"video,omitempty"`
 	Context     *WebhookMessageContext `json:"context,omitempty"`
+	Referral    *Referral              `json:"referral,omitempty"`
+}
+
+// Referral is set on an incoming message that a user sent from a
+// Click-to-WhatsApp ad or post. Meta sends it only on that message.
+// Every field is optional: CtwaClid is missing for ads shown in WhatsApp
+// Status and for posts, and the media URLs depend on MediaType.
+type Referral struct {
+	SourceURL      string                  `json:"source_url,omitempty"`
+	SourceID       string                  `json:"source_id,omitempty"`   // ad or post ID
+	SourceType     string                  `json:"source_type,omitempty"` // "ad" or "post"
+	Headline       string                  `json:"headline,omitempty"`
+	Body           string                  `json:"body,omitempty"`
+	MediaType      string                  `json:"media_type,omitempty"` // "image" or "video"
+	ImageURL       string                  `json:"image_url,omitempty"`
+	VideoURL       string                  `json:"video_url,omitempty"`
+	ThumbnailURL   string                  `json:"thumbnail_url,omitempty"`
+	CtwaClid       string                  `json:"ctwa_clid,omitempty"` // click ID for the Conversions API
+	WelcomeMessage *ReferralWelcomeMessage `json:"welcome_message,omitempty"`
+	Ref            string                  `json:"ref,omitempty"` // set by welcome message sequences
+}
+
+// ReferralWelcomeMessage is the greeting set on a Click-to-WhatsApp ad.
+type ReferralWelcomeMessage struct {
+	Text string `json:"text,omitempty"`
 }
 
 // WebhookText represents text content in a message
