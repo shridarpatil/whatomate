@@ -26,4 +26,8 @@ describe('flowResponseFields', () => {
     expect(flowResponseFields(undefined)).toEqual([])
     expect(flowResponseFields(null)).toEqual([])
   })
+
+  it('skips multi-selects with nothing picked', () => {
+    expect(flowResponseFields({ interests: [], extras: [null, null], size: ['', 'M'] })).toEqual([{ key: 'size', value: 'M' }])
+  })
 })

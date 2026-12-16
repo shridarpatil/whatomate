@@ -2209,6 +2209,10 @@ async function sendMediaMessage() {
 
                     <!-- Text content (text, button replies and captions) -->
                     <p v-if="getMessageContent(message)" class="pre-wrap">{{ getMessageContent(message) }}</p>
+                    <!-- Fallback for media without URL -->
+                    <p v-else-if="isMediaMessage(message) && !message.media_url" class="text-light">
+                      <em>[{{ message.message_type.charAt(0).toUpperCase() + message.message_type.slice(1) }}]</em>
+                    </p>
                     <!-- WhatsApp Flow submission: the answers the contact filled in -->
                     <dl
                       v-if="message.message_type === 'nfm_reply' && flowResponseFields(message.flow_response).length > 0"
@@ -2221,10 +2225,6 @@ async function sendMediaMessage() {
                         <dd class="pre-wrap">{{ field.value }}</dd>
                       </template>
                     </dl>
-                    <!-- Fallback for media without URL -->
-                    <p v-else-if="isMediaMessage(message) && !message.media_url" class="text-light">
-                      <em>[{{ message.message_type.charAt(0).toUpperCase() + message.message_type.slice(1) }}]</em>
-                    </p>
 
                     <!-- Interactive buttons - WhatsApp style -->
                     <div v-if="getInteractiveButtons(message).length > 0" class="vstack gap-1 mt-4" data-interactive-buttons>

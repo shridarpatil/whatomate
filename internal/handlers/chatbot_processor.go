@@ -193,13 +193,14 @@ func (a *App) processIncomingMessageFull(phoneNumberID string, msg IncomingTextM
 	buttonID := extracted.ButtonID
 	mediaInfo := extracted.Media
 	flowResponseData := extracted.FlowResponseData
+	flowResponseStored := extracted.FlowResponseStored
 
 	// Save incoming message to messages table (always, even if chatbot is disabled)
 	var replyToWAMID string
 	if msg.Context != nil && msg.Context.ID != "" {
 		replyToWAMID = msg.Context.ID
 	}
-	a.saveIncomingMessage(account, contact, msg.ID, messageType, messageText, mediaInfo, replyToWAMID, flowResponseData)
+	a.saveIncomingMessage(account, contact, msg.ID, messageType, messageText, mediaInfo, replyToWAMID, flowResponseStored)
 
 	// Clear chatbot tracking since client has replied
 	a.ClearContactChatbotTracking(contact.ID)
@@ -1396,6 +1397,9 @@ type ExtractedMessage struct {
 	Media            *MediaInfo
 	ButtonID         string         // used by chatbot routing only
 	FlowResponseData map[string]any // used by chatbot routing only
+	// FlowResponseStored is the same answers decoded with UseNumber, so numbers
+	// beyond float64 precision stay exact in the database and outgoing webhooks.
+	FlowResponseStored map[string]any
 }
 
 // extractMessageContent walks an IncomingTextMessage and returns the derived
@@ -1436,6 +1440,7 @@ func (a *App) extractMessageContent(ctx context.Context, msg IncomingTextMessage
 					a.Log.Error("Failed to parse flow response JSON", "error", err, "response_json", msg.Interactive.NFMReply.ResponseJSON)
 				} else {
 					extracted.FlowResponseData = responseData
+					extracted.FlowResponseStored = decodeExactJSON(msg.Interactive.NFMReply.ResponseJSON)
 					a.Log.Info("Parsed WhatsApp Flow response", "data", extracted.FlowResponseData)
 				}
 			}
@@ -1703,4 +1708,16 @@ func replyToMessageIDString(m *models.Message) string {
 		return ""
 	}
 	return m.ReplyToMessageID.String()
+}
+
+// decodeExactJSON decodes a JSON object keeping numbers as json.Number, so
+// large integers are not rounded through float64. It returns nil on error.
+func decodeExactJSON(raw string) map[string]any {
+	dec := json.NewDecoder(strings.NewReader(raw))
+	dec.UseNumber()
+	var out map[string]any
+	if err := dec.Decode(&out); err != nil {
+		return nil
+	}
+	return out
 }

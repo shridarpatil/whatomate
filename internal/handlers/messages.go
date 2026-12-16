@@ -523,7 +523,7 @@ func (a *App) broadcastNewMessage(orgID uuid.UUID, msg *models.Message, contact 
 		payload["interactive_data"] = msg.InteractiveData
 	}
 	if msg.FlowResponse != nil {
-		payload["flow_response"] = msg.FlowResponse
+		payload["flow_response"] = maskFlowResponse(msg.FlowResponse, a.ShouldMaskPhoneNumbers(orgID))
 	}
 
 	// Add reply context

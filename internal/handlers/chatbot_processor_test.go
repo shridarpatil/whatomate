@@ -924,7 +924,7 @@ func TestProcessIncomingMessage_FlowSubmissionKeepsAnswers(t *testing.T) {
 			"nfm_reply": {
 				"name": "flow",
 				"body": "Sent",
-				"response_json": "{\"flow_token\":\"tok_123\",\"full_name\":\"Asha Rao\",\"email\":\"asha@example.com\",\"interests\":[\"pricing\",\"demo\"]}"
+				"response_json": "{\"flow_token\":\"tok_123\",\"full_name\":\"Asha Rao\",\"email\":\"asha@example.com\",\"interests\":[\"pricing\",\"demo\"],\"order_id\":12345678901234567890}"
 			}
 		}
 	}`), &msg))
@@ -942,6 +942,11 @@ func TestProcessIncomingMessage_FlowSubmissionKeepsAnswers(t *testing.T) {
 	assert.Equal(t, []any{"pricing", "demo"}, saved.FlowResponse["interests"])
 	assert.Equal(t, "tok_123", saved.FlowResponse["flow_token"])
 
+	// Integers beyond float64 precision are stored exactly.
+	var storedOrderID string
+	require.NoError(t, app.DB.Raw("SELECT flow_response->>'order_id' FROM messages WHERE id = ?", saved.ID).Scan(&storedOrderID).Error)
+	assert.Equal(t, "12345678901234567890", storedOrderID)
+
 	select {
 	case b := <-bodies:
 		var payload struct {
@@ -956,6 +961,7 @@ func TestProcessIncomingMessage_FlowSubmissionKeepsAnswers(t *testing.T) {
 		assert.Equal(t, saved.ID.String(), payload.Data.MessageID)
 		assert.Equal(t, "Asha Rao", payload.Data.FlowResponse["full_name"])
 		assert.Equal(t, []any{"pricing", "demo"}, payload.Data.FlowResponse["interests"])
+		assert.Contains(t, string(b), `"order_id":12345678901234567890`, "webhook keeps the exact number")
 	case <-time.After(5 * time.Second):
 		t.Fatal("message.incoming webhook was not sent")
 	}
@@ -973,4 +979,27 @@ func TestSaveIncomingMessage_NoFlowResponseForText(t *testing.T) {
 	var saved models.Message
 	require.NoError(t, app.DB.Where("whats_app_message_id = ?", waMsgID).First(&saved).Error)
 	assert.Nil(t, saved.FlowResponse)
+}
+
+func TestMaskFlowResponse(t *testing.T) {
+	response := models.JSONB{
+		"alt_phone": "919812345678",
+		"phones":    []any{"+91 98123 45678", "n/a"},
+		"mobile":    json.Number("919812345678"),
+		"name":      "Asha Rao",
+		"guests":    json.Number("4"),
+		"opt_in":    true,
+	}
+
+	masked := maskFlowResponse(response, true)
+	assert.Equal(t, "********5678", masked["alt_phone"])
+	assert.Equal(t, []any{"***********5678", "n/a"}, masked["phones"])
+	assert.Equal(t, "********5678", masked["mobile"])
+	assert.Equal(t, "Asha Rao", masked["name"])
+	assert.Equal(t, json.Number("4"), masked["guests"])
+	assert.Equal(t, true, masked["opt_in"])
+	assert.Equal(t, "919812345678", response["alt_phone"], "the stored answers are not modified")
+
+	assert.Equal(t, response, maskFlowResponse(response, false))
+	assert.Nil(t, maskFlowResponse(nil, true))
 }
