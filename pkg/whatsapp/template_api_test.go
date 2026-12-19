@@ -213,7 +213,6 @@ func TestClient_FetchTemplates_Success(t *testing.T) {
 func TestClient_FetchTemplates_FollowsPaging(t *testing.T) {
 	t.Parallel()
 
-	var serverURL string
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		assert.Equal(t, "Bearer test-access-token", r.Header.Get("Authorization"))
 
@@ -225,11 +224,12 @@ func TestClient_FetchTemplates_FollowsPaging(t *testing.T) {
 				},
 				"paging": map[string]any{
 					"cursors": map[string]any{"after": "cursor-1"},
-					"next":    serverURL + r.URL.Path + "?after=cursor-1",
+					"next":    "https://graph.facebook.com" + r.URL.Path + "?after=cursor-1&from=next",
 				},
 			})
 			return
 		}
+		assert.Equal(t, "next", r.URL.Query().Get("from"), "paging.next on the Graph API host is followed as is")
 		_ = json.NewEncoder(w).Encode(map[string]any{
 			"data": []map[string]any{
 				{"id": "2", "name": "second_page", "language": "en", "category": "UTILITY", "status": "REJECTED"},
@@ -240,7 +240,6 @@ func TestClient_FetchTemplates_FollowsPaging(t *testing.T) {
 		})
 	}))
 	defer server.Close()
-	serverURL = server.URL
 
 	client := newTestClient(t, server)
 	account := testAccount(server.URL)
@@ -352,4 +351,45 @@ func TestClient_DeleteTemplate_APIError(t *testing.T) {
 
 	err := client.DeleteTemplate(context.Background(), account, "nonexistent")
 	require.Error(t, err)
+}
+
+// paging.next is fetched with the account's access token, so it must not be
+// followed to a host other than the Graph API. The next page is then built
+// from the after cursor instead.
+func TestClient_FetchTemplates_IgnoresForeignPagingNext(t *testing.T) {
+	t.Parallel()
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// The test transport sends every request here, so check the host
+		// the client meant to reach.
+		assert.Equal(t, "graph.facebook.com", r.Host)
+		w.WriteHeader(http.StatusOK)
+		if r.URL.Query().Get("after") == "" {
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"data": []map[string]any{
+					{"id": "1", "name": "first_page", "language": "en", "category": "MARKETING", "status": "APPROVED"},
+				},
+				"paging": map[string]any{
+					"cursors": map[string]any{"after": "cursor-1"},
+					"next":    "https://attacker.invalid/templates?after=cursor-1",
+				},
+			})
+			return
+		}
+		assert.Equal(t, "cursor-1", r.URL.Query().Get("after"))
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"data": []map[string]any{
+				{"id": "2", "name": "second_page", "language": "en", "category": "UTILITY", "status": "REJECTED"},
+			},
+		})
+	}))
+	defer server.Close()
+
+	client := newTestClient(t, server)
+	account := testAccount(server.URL)
+
+	templates, err := client.FetchTemplates(context.Background(), account)
+	require.NoError(t, err)
+	require.Len(t, templates, 2)
+	assert.Equal(t, "second_page", templates[1].Name)
 }

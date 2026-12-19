@@ -2,6 +2,7 @@ package handlers
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 
@@ -11,6 +12,7 @@ import (
 	"github.com/shridarpatil/whatomate/pkg/whatsapp"
 	"github.com/valyala/fasthttp"
 	"github.com/zerodha/fastglue"
+	"gorm.io/gorm"
 )
 
 // TemplateRequest represents the request body for creating/updating a template
@@ -376,6 +378,7 @@ func (a *App) SubmitTemplate(r *fastglue.Request) error {
 	}
 
 	oldStatus := template.Status
+	oldUpdatedAt := template.UpdatedAt
 
 	// Only block if status is PENDING (awaiting approval - can't modify)
 	if template.MetaTemplateID != "" && template.Status == "PENDING" {
@@ -415,22 +418,39 @@ func (a *App) SubmitTemplate(r *fastglue.Request) error {
 		newStatus = strings.ToUpper(result.Status)
 	}
 
-	// Set the status only if it is still the one we read. A status webhook
-	// for this template can arrive while we wait for Meta's reply, and its
-	// status is newer than the one in the reply.
+	// Meta can put the template in a different category than the one we
+	// submitted. The category it returns is the one that applies.
+	updates := map[string]any{"meta_template_id": result.ID, "status": newStatus}
+	if result.Category != "" {
+		updates["category"] = strings.ToUpper(result.Category)
+	}
+
+	// Set the status only if the row has not changed since we read it. A
+	// status webhook for this template can arrive while we wait for Meta's
+	// reply, and its status is newer than the one in the reply. Comparing
+	// updated_at as well as status catches a webhook that wrote the status
+	// the row already had.
 	saved := a.DB.Model(&models.Template{}).
-		Where("id = ? AND status = ?", template.ID, oldStatus).
-		Updates(map[string]any{"meta_template_id": result.ID, "status": newStatus})
+		Where("id = ? AND status = ? AND updated_at = ?", template.ID, oldStatus, oldUpdatedAt).
+		Updates(updates)
 	if saved.Error == nil && saved.RowsAffected == 0 {
+		delete(updates, "status")
 		saved = a.DB.Model(&models.Template{}).
 			Where("id = ?", template.ID).
-			Update("meta_template_id", result.ID)
+			Updates(updates)
 	}
 	if saved.Error != nil {
 		a.Log.Error("Failed to update template after submission", "error", saved.Error)
 		return r.SendErrorEnvelope(fasthttp.StatusInternalServerError, "Template submitted but failed to update local record", nil, "")
 	}
 	if err := a.DB.First(template, "id = ?", template.ID).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			// The template was deleted while Meta created it, so Meta now
+			// has a template with no local record.
+			a.Log.Warn("Template deleted during submission, Meta template left without a local record",
+				"template_id", template.ID, "meta_template_id", result.ID)
+			return r.SendErrorEnvelope(fasthttp.StatusConflict, "Template was deleted while it was being submitted to Meta", nil, "")
+		}
 		a.Log.Error("Failed to reload template after submission", "error", err)
 		return r.SendErrorEnvelope(fasthttp.StatusInternalServerError, "Template submitted but failed to reload local record", nil, "")
 	}
