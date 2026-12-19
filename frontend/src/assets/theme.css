@@ -656,4 +656,7 @@
 
   /* Dashboard edit layout: the widget being dragged over shows a brand outline. */
   [data-layout-editing] > [data-drag-over] > [data-widget] { outline: 2px dashed var(--primary); outline-offset: 2px; }
+
+  /* WhatsApp Flow editor: the screen being dragged over shows a brand outline. */
+  [data-screen-list] > [data-drag-over] { outline: 2px dashed var(--primary); outline-offset: 2px; border-radius: var(--radius-medium); }
 }
