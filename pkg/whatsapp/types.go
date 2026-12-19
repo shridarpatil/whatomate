@@ -63,9 +63,14 @@ func ParseMetaAPIError(statusCode int, respBody []byte) error {
 	return fmt.Errorf("API returned status %d: %s", statusCode, string(respBody))
 }
 
-// TemplateResponse represents response from template submission
+// TemplateResponse represents response from template submission.
+// On create, Meta also returns the template's first status (PENDING, or
+// REJECTED/APPROVED when it decides at once) and the category it assigned.
+// An edit returns neither, so both are empty then.
 type TemplateResponse struct {
-	ID string `json:"id"`
+	ID       string `json:"id"`
+	Status   string `json:"status,omitempty"`
+	Category string `json:"category,omitempty"`
 }
 
 // MetaQualityScore represents quality score information from Meta
@@ -120,7 +125,8 @@ type TemplateExample struct {
 
 // TemplateListResponse represents response from fetching templates
 type TemplateListResponse struct {
-	Data []MetaTemplate `json:"data"`
+	Data   []MetaTemplate `json:"data"`
+	Paging metaPaging     `json:"paging"`
 }
 
 // WebhookPayload represents the incoming webhook from Meta
