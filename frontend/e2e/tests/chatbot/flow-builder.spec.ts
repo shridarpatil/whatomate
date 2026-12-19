@@ -259,6 +259,76 @@ test.describe('Chatbot Flow Builder - Button id edits', () => {
     }
   })
 
+  test('retyping the character just deleted keeps the connection', async ({ page, request }) => {
+    const api = new ApiHelper(request)
+    await api.loginAsAdmin()
+    const flowId = await openMenuFlow(page, api, 'btn_a', 'btn_ab')
+    try {
+      const idInput = page.getByPlaceholder('button_id').nth(1)
+      await idInput.click()
+      await idInput.press('End')
+      await idInput.press('Backspace') // btn_a: same as the first button
+      await idInput.pressSequentially('b') // btn_ab again
+      await expect(idInput).toHaveValue('btn_ab')
+
+      const edges = await saveAndReadEdges(page, api, flowId)
+      expect(edges).toHaveLength(2)
+      expect(edges).toContainEqual({ from: 'menu', to: 'svc', condition: 'button:btn_a' })
+      expect(edges).toContainEqual({ from: 'menu', to: 'sales', condition: 'button:btn_ab' })
+    } finally {
+      await api.del(`/api/chatbot/flows/${flowId}`)
+    }
+  })
+
+  test('moving a connection onto another button replaces that button\'s connection', async ({ page, request }) => {
+    const api = new ApiHelper(request)
+    await api.loginAsAdmin()
+    const flowId = await openMenuFlow(page, api, 'btn_service', 'btn_sales')
+    try {
+      // Drag the source end of btn_service's edge onto btn_sales's handle,
+      // once the canvas has stopped zooming to fit the flow.
+      const pane = page.locator('.vue-flow__transformationpane')
+      let last = ''
+      let unchanged = 0
+      await expect.poll(async () => {
+        const now = (await pane.getAttribute('style')) ?? ''
+        unchanged = now === last ? unchanged + 1 : 0
+        last = now
+        return unchanged
+      }, { intervals: [200] }).toBeGreaterThanOrEqual(3)
+      const updater = page.locator('.vue-flow__edge').filter({ hasText: 'button:btn_service' })
+        .locator('.vue-flow__edgeupdater-source')
+      const handle = page.locator('.vue-flow__node').filter({ hasText: 'Main menu' })
+        .locator('.vue-flow__handle.source').nth(1)
+      const from = await updater.boundingBox()
+      const to = await handle.boundingBox()
+      // The button's own handle and the edge's path overlap the edge's source
+      // end; press on a point of its grab area that nothing covers.
+      const start = await page.evaluate((box) => {
+        for (let y = Math.ceil(box.y); y < box.y + box.height; y++) {
+          for (let x = Math.ceil(box.x); x < box.x + box.width; x++) {
+            if (document.elementFromPoint(x, y)?.classList.contains('vue-flow__edgeupdater-source')) return { x, y }
+          }
+        }
+        return null
+      }, from!)
+      expect(start).not.toBeNull()
+      await page.mouse.move(start!.x, start!.y)
+      await page.mouse.down()
+      await page.mouse.move(to!.x + to!.width / 2, to!.y + to!.height / 2, { steps: 20 })
+      await page.mouse.up()
+      await expect(page.locator('.vue-flow__edge').filter({ hasText: 'button:btn_service' })).toHaveCount(0)
+      await expect(page.locator('.vue-flow__edge').filter({ hasText: 'button:btn_sales' })).toHaveCount(1)
+
+      // Any later edit must not bring the replaced edge back or drop the moved one.
+      await page.locator('[data-button-config]').first().getByRole('textbox').first().fill('Service!')
+      const edges = await saveAndReadEdges(page, api, flowId)
+      expect(edges).toEqual([{ from: 'menu', to: 'svc', condition: 'button:btn_sales' }])
+    } finally {
+      await api.del(`/api/chatbot/flows/${flowId}`)
+    }
+  })
+
   test('deleting a button removes its connection', async ({ page, request }) => {
     const api = new ApiHelper(request)
     await api.loginAsAdmin()

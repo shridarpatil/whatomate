@@ -14,8 +14,11 @@ export interface ButtonEdgeLike {
 export interface ButtonEdgePlan<E extends ButtonEdgeLike> {
   /** Edges to take off the canvas. */
   remove: E[]
-  /** Edges to put (back) on the canvas on the given handle. */
-  place: { edge: E; handle: string }[]
+  /**
+   * Edges to put (back) on the canvas on the given handle, under a new edge
+   * id: an edge drawn later on the old handle may get the old id.
+   */
+  place: { edge: E; handle: string; id: string }[]
 }
 
 /**
@@ -57,6 +60,14 @@ export class ButtonEdgeTracker<E extends ButtonEdgeLike> {
     this.keys.clear()
     this.owner.clear()
     this.held.clear()
+  }
+
+  /**
+   * Edges of a node held off the canvas because their button's id is empty
+   * or shared. Saving now would lose them.
+   */
+  heldEdges(nodeId: string): E[] {
+    return (this.keys.get(nodeId) ?? []).flatMap((k) => this.held.get(k) ?? [])
   }
 
   forgetNode(nodeId: string) {
@@ -115,15 +126,16 @@ export class ButtonEdgeTracker<E extends ButtonEdgeLike> {
     const handles = buttonHandles(after)
     if (change?.op === 'remove') {
       // Edges no button owns and whose handle no button has are left over
-      // from an earlier delete or a hand-edited graph: drop them too.
-      const live = new Set(handles.filter(Boolean))
+      // from an earlier delete or a hand-edited graph: drop them too. A
+      // handle two buttons share still exists, so its edge stays.
+      const live = new Set(after.map((b) => b?.id).filter(Boolean).map((id) => `button:${id}`))
       for (const e of edges) {
         if (this.owner.has(e.id)) continue
         if (e.sourceHandle?.startsWith('button:') && !live.has(e.sourceHandle)) remove.add(e)
       }
     }
 
-    const place: { edge: E; handle: string }[] = []
+    const place: { edge: E; handle: string; id: string }[] = []
     const settled = new Map<string, string>() // handle -> owning key
     keys.forEach((k, i) => {
       const handle = handles[i]
@@ -139,7 +151,12 @@ export class ButtonEdgeTracker<E extends ButtonEdgeLike> {
         if (sitting) settled.set(shared!, k)
         const hold = owned.filter((e) => e !== sitting)
         if (hold.length) {
-          for (const e of hold) remove.add(e)
+          // The held edge leaves the canvas, so its id may be given to an
+          // edge drawn later: stop tracking it by id while it is held.
+          for (const e of hold) {
+            remove.add(e)
+            this.owner.delete(e.id)
+          }
           this.held.set(k, [...(this.held.get(k) ?? []), ...hold])
         }
         return
@@ -155,24 +172,41 @@ export class ButtonEdgeTracker<E extends ButtonEdgeLike> {
         if (owned.includes(e)) remove.add(e)
         this.owner.delete(e.id)
       }
-      if (keep && keep.sourceHandle !== handle) {
+      // A held edge comes back even when its old handle is the current one
+      // (the id was cleared and typed again).
+      if (keep && (keep.sourceHandle !== handle || !owned.includes(keep))) {
         if (owned.includes(keep)) remove.add(keep)
-        place.push({ edge: keep, handle })
+        place.push({ edge: keep, handle, id: this.newEdgeId() })
       }
     })
 
-    // An edge left on a handle that now belongs to another button (an
-    // orphan, or one the user drew while ids clashed) would give that
-    // button two routes: drop it.
+    for (const p of place) {
+      this.owner.delete(p.edge.id)
+      this.owner.set(p.id, settled.get(p.handle)!)
+    }
+
+    // Other edges on a handle that now belongs to one button: an edge the
+    // user drew while ids clashed, one loaded from a flow saved with a
+    // repeated id, or an orphan. If the button has no edge of its own, it
+    // takes the first of them; the rest would give it a second route, so
+    // they go.
+    const hasEdge = new Set<string>(place.map((p) => p.handle))
+    for (const e of edges) {
+      if (remove.has(e) || !e.sourceHandle) continue
+      if (settled.get(e.sourceHandle) === this.owner.get(e.id)) hasEdge.add(e.sourceHandle)
+    }
     for (const e of edges) {
       if (remove.has(e) || !e.sourceHandle) continue
       const k = settled.get(e.sourceHandle)
-      if (k && this.owner.get(e.id) !== k) {
+      if (!k || this.owner.get(e.id) === k) continue
+      if (hasEdge.has(e.sourceHandle)) {
         remove.add(e)
         this.owner.delete(e.id)
+      } else {
+        this.owner.set(e.id, k)
+        hasEdge.add(e.sourceHandle)
       }
     }
-    for (const p of place) this.owner.set(p.edge.id, settled.get(p.handle)!)
 
     return { remove: [...remove], place }
   }
@@ -180,5 +214,10 @@ export class ButtonEdgeTracker<E extends ButtonEdgeLike> {
   private newKey() {
     this.seq += 1
     return `k${this.seq}`
+  }
+
+  private newEdgeId() {
+    this.seq += 1
+    return `button-edge-${this.seq}`
   }
 }

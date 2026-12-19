@@ -4,7 +4,7 @@ import { useI18n } from 'vue-i18n'
 import { useRoute, useRouter } from 'vue-router'
 import { useVueFlow, MarkerType, type NodeMouseEvent, type Edge, type GraphEdge, type EdgeMouseEvent, type Connection } from '@vue-flow/core'
 import { toast } from '@/lib/toast'
-import { ButtonEdgeTracker, type ButtonChange, type ButtonEdgePlan } from '@/lib/buttonEdges'
+import { ButtonEdgeTracker, buttonHandles, type ButtonChange, type ButtonEdgePlan } from '@/lib/buttonEdges'
 
 import FlowCanvas from '@/components/shared/FlowCanvas.vue'
 import { chatbotService } from '@/services/api'
@@ -278,7 +278,33 @@ function ensureStartNode() {
   entryNodeId.value = START_NODE_ID
 }
 
+// Two buttons with the same (or an empty) id draw the same handle, so an
+// edge drawn from it would belong to neither: ask for a unique id first.
+function refuseAmbiguousButtonHandle(connection: Connection): boolean {
+  const source = nodes.value.find((n) => n.id === connection.source)
+  if (
+    source?.type === 'buttons' &&
+    connection.sourceHandle?.startsWith('button:') &&
+    !buttonHandles(source.data?.config?.buttons || []).includes(connection.sourceHandle)
+  ) {
+    toast.error(t('flowBuilder.buttonIdNotUnique', 'Give this button a unique id before connecting it.'))
+    return true
+  }
+  return false
+}
+
+// Vue Flow names a drawn edge after its handles, so an edge drawn later on
+// the same handles would get the id of an edge that was moved, deleted or
+// held, and the button edge tracker keys edges by id. Give each its own.
+let drawnEdgeSeq = 0
+function drawnEdgeId() {
+  drawnEdgeSeq += 1
+  return `drawn_${Date.now().toString(36)}_${drawnEdgeSeq}`
+}
+
 onConnect((params) => {
+  if (refuseAmbiguousButtonHandle(params)) return
+
   // Enforce single edge per source handle.
   const existing = edges.value.filter(
     (e) => e.source === params.source && e.sourceHandle === params.sourceHandle,
@@ -288,6 +314,7 @@ onConnect((params) => {
   addEdges([
     {
       ...params,
+      id: drawnEdgeId(),
       type: 'default',
       animated: true,
       markerEnd: MarkerType.ArrowClosed,
@@ -323,10 +350,17 @@ function onEdgeClick({ edge }: EdgeMouseEvent) {
 }
 
 function onEdgeUpdate({ edge, connection }: { edge: Edge; connection: Connection }) {
-  removeEdges([edge])
+  if (refuseAmbiguousButtonHandle(connection)) return
+  // Enforce single edge per source handle, as onConnect does: the edge
+  // just moved replaces the one already there.
+  const existing = edges.value.filter(
+    (e) => e.id !== edge.id && e.source === connection.source && e.sourceHandle === connection.sourceHandle,
+  )
+  removeEdges([edge, ...existing])
   addEdges([
     {
       ...connection,
+      id: drawnEdgeId(),
       type: 'default',
       animated: true,
       markerEnd: MarkerType.ArrowClosed,
@@ -374,12 +408,15 @@ function applyButtonEdgePlan(plan: ButtonEdgePlan<Edge>) {
   if (!plan.place.length) return
   // Wait for the node to render its new handle before attaching to it.
   nextTick(() => {
+    // A held edge's target may have been deleted meanwhile (the Delete key
+    // removes nodes without going through this view).
+    const nodeIds = new Set(nodes.value.map((n) => n.id))
     addEdges(
-      plan.place.map(({ edge, handle }) => {
+      plan.place.filter(({ edge }) => nodeIds.has(edge.target)).map(({ edge, handle, id }) => {
         // Drop the fields Vue Flow computes for a drawn edge; keep the rest.
         const { sourceNode: _s, targetNode: _t, sourceX: _sx, sourceY: _sy, targetX: _tx, targetY: _ty, ...rest } = edge as GraphEdge
         void _s; void _t; void _sx; void _sy; void _tx; void _ty
-        return { ...rest, sourceHandle: handle, label: handle }
+        return { ...rest, id, sourceHandle: handle, label: handle }
       }),
     )
     spreadParallelLabels()
@@ -627,6 +664,16 @@ async function loadAvailableFlows() {
 async function saveFlow() {
   if (!name.value.trim()) {
     toast.error(t('flowBuilder.nameRequired', 'Name is required'))
+    return
+  }
+  // A connection held while its button's id is empty or shared is not on
+  // the canvas, so saving now would drop it.
+  const nodeIds = new Set(nodes.value.map((n) => n.id))
+  const held = nodes.value.some((n) =>
+    n.type === 'buttons' && buttonEdges.heldEdges(n.id).some((e) => nodeIds.has(e.target)),
+  )
+  if (held) {
+    toast.error(t('flowBuilder.buttonIdsUnresolved', 'A button has an empty or repeated id, so its connection cannot be saved. Give every button a unique id first.'))
     return
   }
 

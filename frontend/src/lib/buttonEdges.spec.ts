@@ -24,7 +24,7 @@ class Canvas {
   apply(after: { id: string }[], change: ButtonChange) {
     const plan = this.tracker.update('menu', this.buttons, after, change, this.edges)
     this.edges = this.edges.filter((e) => !plan.remove.includes(e))
-    for (const p of plan.place) this.edges.push({ ...p.edge, sourceHandle: p.handle })
+    for (const p of plan.place) this.edges.push({ ...p.edge, id: p.id, sourceHandle: p.handle })
     this.buttons = after
   }
 
@@ -136,6 +136,81 @@ describe('ButtonEdgeTracker', () => {
     c.edges.push({ id: 'drawn', sourceHandle: 'button:btn_new', target: 'N3' })
     c.typeId(2, 'btn_newer')
     expect(c.routes()).toEqual({ 'button:btn_newer': 'N3', 'button:btn_sales': 'N2', 'button:btn_service': 'N1' })
+  })
+
+  // Independent review of the rework: these used to delete a connection.
+  it('keeps an edge drawn on a shared handle once the clash is solved', () => {
+    c = new Canvas(['a', 'b'], { a: 'N1', b: 'N2' })
+    c.typeId(1, 'a') // clash: b's edge held, a keeps N1
+    // The user redraws button a to N3; onConnect replaces a's edge.
+    c.edges = c.edges.filter((e) => e.sourceHandle !== 'button:a')
+    c.edges.push({ id: 'drawn', sourceHandle: 'button:a', target: 'N3' })
+    c.typeId(1, 'ab')
+    expect(c.routes()).toEqual({ 'button:a': 'N3', 'button:ab': 'N2' })
+  })
+
+  it('keeps an edge on a shared handle when another button is deleted', () => {
+    c = new Canvas(['a', 'b', 'c'], { a: 'N1', b: 'N2', c: 'N3' })
+    c.typeId(1, 'a')
+    c.edges = c.edges.filter((e) => e.sourceHandle !== 'button:a')
+    c.edges.push({ id: 'drawn', sourceHandle: 'button:a', target: 'N4' })
+    c.removeButton(2)
+    expect(c.routes()).toEqual({ 'button:a': 'N4' })
+  })
+
+  it('keeps the edge of a flow saved with a repeated id when the repeat is fixed', () => {
+    for (const fix of [0, 1]) {
+      c = new Canvas(['a', 'a'], { a: 'N1' })
+      c.typeId(fix, 'b')
+      expect(c.routes()).toEqual({ 'button:a': 'N1' })
+    }
+  })
+
+  it('reports held edges so a save can be refused', () => {
+    c.typeId(0, '')
+    expect(c.tracker.heldEdges('menu').map((e) => e.target)).toEqual(['N1'])
+    c.typeId(0, 'x')
+    expect(c.tracker.heldEdges('menu')).toEqual([])
+  })
+
+  it('brings a held edge back when the same id is typed again', () => {
+    c = new Canvas(['a'], { a: 'N1' })
+    c.typeId(0, '')
+    c.typeId(0, 'a')
+    expect(c.routes()).toEqual({ 'button:a': 'N1' })
+    expect(c.tracker.heldEdges('menu')).toEqual([])
+  })
+
+  it('brings a held edge back when a clash is undone by retyping', () => {
+    c = new Canvas(['btn_a', 'btn_ab'], { btn_a: 'N1', btn_ab: 'N2' })
+    c.typeId(1, 'btn_a')
+    c.typeId(1, 'btn_ab')
+    expect(c.routes()).toEqual({ 'button:btn_a': 'N1', 'button:btn_ab': 'N2' })
+  })
+
+  it('gives a moved edge a new id, so an edge drawn on its old handle does not replace it', () => {
+    c = new Canvas(['a', 'x'], { a: 'T' })
+    const oldId = c.edges[0].id
+    c.typeId(0, 'b')
+    expect(c.edges[0].id).not.toBe(oldId)
+    c.typeId(1, 'a')
+    // Vue Flow names a drawn edge after its handle, so the new edge can get
+    // the moved edge's old id; it replaces any edge with that id.
+    c.edges = [...c.edges.filter((e) => e.id !== oldId), { id: oldId, sourceHandle: 'button:a', target: 'T' }]
+    c.typeId(1, 'a')
+    expect(c.routes()).toEqual({ 'button:a': 'T', 'button:b': 'T' })
+  })
+
+  it('does not hold an edge drawn with the id of a held edge', () => {
+    c = new Canvas(['a', 'x'], { a: 'T' })
+    const heldId = c.edges[0].id
+    c.typeId(0, '') // a's edge is held
+    c.typeId(1, 'a')
+    c.edges.push({ id: heldId, sourceHandle: 'button:a', target: 'T' }) // drawn, same id
+    c.apply(c.buttons.map((b) => ({ ...b })), { op: 'edit', index: 0 }) // a title edit
+    expect(c.routes()).toEqual({ 'button:a': 'T' })
+    c.typeId(0, 'z')
+    expect(c.routes()).toEqual({ 'button:a': 'T', 'button:z': 'T' })
   })
 
   it('starts over after reset', () => {
