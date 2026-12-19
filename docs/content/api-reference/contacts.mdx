@@ -391,6 +391,36 @@ Here `city` displays as `Mumbai`, but `location` displays as `{"lat":19.07,"lng"
   Keys are automatically formatted for display: `snake_case` and `camelCase` are converted to title case (e.g. `first_name` → "First Name", `lastName` → "Last Name").
 </Aside>
 
+### Ad referral
+
+When a contact messages you from a Click-to-WhatsApp ad or post, Whatomate saves the ad under `metadata.ad_referral`. It shows in the Contact Info panel as an **Ad Referral** section. A later ad message replaces it.
+
+```json
+{
+  "metadata": {
+    "ad_referral": {
+      "source_type": "ad",
+      "source_id": "120226305854810726",
+      "source_url": "https://fb.me/3cr4Wqqkv",
+      "headline": "Chat with us",
+      "body": "Summer Succulents are here!",
+      "media_type": "image",
+      "ctwa_clid": "Aff-n8ZTODiE79d22KtAwQKj9e_mIEOOj27vD...",
+      "welcome_message": "Hi there! Let us know how we can help!",
+      "received_at": "2026-12-17T10:30:00Z"
+    }
+  }
+}
+```
+
+Whatomate leaves out any field Meta didn't send. Meta doesn't send `ctwa_clid` for ads shown in WhatsApp Status or for posts. Whatomate doesn't copy the ad's image and video URLs here, because they are signed links that expire. The message keeps the full referral in `metadata.referral`.
+
+`received_at` is when the user sent the message. If Meta delivers an older ad message after a newer one, Whatomate keeps the newer referral.
+
+<Aside type="caution">
+  Updating a contact with a `metadata` object replaces the whole object. Include `ad_referral` in the update if you want to keep it.
+</Aside>
+
 ## Get Session Data
 
 Retrieve chatbot session data for a contact, including collected variables and panel configuration.
