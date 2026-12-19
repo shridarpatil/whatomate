@@ -415,6 +415,8 @@ When a contact messages you from a Click-to-WhatsApp ad or post, Whatomate saves
 
 Whatomate leaves out any field Meta didn't send. Meta doesn't send `ctwa_clid` for ads shown in WhatsApp Status or for posts. Whatomate doesn't copy the ad's image and video URLs here, because they are signed links that expire. The message keeps the full referral in `metadata.referral`.
 
+`received_at` is when the user sent the message. If Meta delivers an older ad message after a newer one, Whatomate keeps the newer referral.
+
 <Aside type="caution">
   Updating a contact with a `metadata` object replaces the whole object. Include `ad_referral` in the update if you want to keep it.
 </Aside>

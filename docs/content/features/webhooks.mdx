@@ -83,6 +83,8 @@ A message sent from a Click-to-WhatsApp ad or post carries the ad in `data.refer
 
 Meta sends the referral only on the message that came from the ad, so store it when it arrives. To report a later sale or lead back to Meta through the Conversions API, send the `ctwa_clid`. Meta calls `ctwa_clid` a personal identifier, so treat it like other personal data. It is missing for ads shown in WhatsApp Status and for posts.
 
+Whatomate also keeps the latest referral, `ctwa_clid` included, in the contact's `metadata.ad_referral`. Agents see it in the contact panel, and anything that receives the contact's metadata, such as a custom action, receives it too.
+
 ## Verifying the signature
 
 When a webhook has a secret, Whatomate signs each delivery and sends the signature in the **`X-Webhook-Signature`** header:

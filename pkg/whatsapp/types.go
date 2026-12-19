@@ -3,6 +3,7 @@ package whatsapp
 import (
 	"encoding/json"
 	"fmt"
+	"strings"
 	"time"
 )
 
@@ -197,6 +198,45 @@ type Referral struct {
 	CtwaClid       string                  `json:"ctwa_clid,omitempty"` // click ID for the Conversions API
 	WelcomeMessage *ReferralWelcomeMessage `json:"welcome_message,omitempty"`
 	Ref            string                  `json:"ref,omitempty"` // set by welcome message sequences
+}
+
+// UnmarshalJSON decodes a referral field by field and never fails. A
+// referral is extra detail on a message, so a field in a shape we don't
+// expect is dropped instead of failing the whole webhook delivery. NUL
+// characters are removed, because Postgres jsonb can't store them.
+func (r *Referral) UnmarshalJSON(data []byte) error {
+	*r = Referral{}
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(data, &fields); err != nil {
+		return nil
+	}
+	str := func(key string) string {
+		var v string
+		if raw, ok := fields[key]; ok && json.Unmarshal(raw, &v) == nil {
+			return strings.ReplaceAll(v, "\x00", "")
+		}
+		return ""
+	}
+	r.SourceURL = str("source_url")
+	r.SourceID = str("source_id")
+	r.SourceType = str("source_type")
+	r.Headline = str("headline")
+	r.Body = str("body")
+	r.MediaType = str("media_type")
+	r.ImageURL = str("image_url")
+	r.VideoURL = str("video_url")
+	r.ThumbnailURL = str("thumbnail_url")
+	r.CtwaClid = str("ctwa_clid")
+	r.Ref = str("ref")
+	if raw, ok := fields["welcome_message"]; ok {
+		var wm struct {
+			Text string `json:"text"`
+		}
+		if json.Unmarshal(raw, &wm) == nil && wm.Text != "" {
+			r.WelcomeMessage = &ReferralWelcomeMessage{Text: strings.ReplaceAll(wm.Text, "\x00", "")}
+		}
+	}
+	return nil
 }
 
 // ReferralWelcomeMessage is the greeting set on a Click-to-WhatsApp ad.

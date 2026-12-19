@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 
@@ -151,28 +152,47 @@ func (a *App) storeContactBSUID(contact *models.Contact, bsuid string) {
 
 // storeAdReferral saves an ad referral as the contact's latest one, in
 // metadata.ad_referral. It merges into the jsonb column, so other metadata
-// keys are kept even if they change at the same time.
-func (a *App) storeAdReferral(contact *models.Contact, referral *whatsapp.Referral) {
+// keys are kept even if they change at the same time. sentAt is when the
+// user sent the message. A referral older than the stored one is skipped, so
+// a retried or late webhook can't replace the contact's latest ad.
+func (a *App) storeAdReferral(contact *models.Contact, referral *whatsapp.Referral, sentAt time.Time) {
 	if referral == nil {
 		return
 	}
-	adReferral := contactAdReferral(referral, time.Now())
+	adReferral := contactAdReferral(referral, sentAt)
 	data, err := json.Marshal(adReferral)
 	if err != nil {
 		a.Log.Error("Failed to encode ad referral", "error", err, "contact_id", contact.ID)
 		return
 	}
-	err = a.DB.Model(contact).Update("metadata",
-		gorm.Expr("COALESCE(metadata, '{}'::jsonb) || jsonb_build_object('ad_referral', ?::jsonb)", string(data)),
-	).Error
-	if err != nil {
-		a.Log.Error("Failed to store ad referral", "error", err, "contact_id", contact.ID)
+	// received_at is always UTC RFC 3339 with whole seconds, so comparing
+	// the strings compares the times.
+	result := a.DB.Model(contact).
+		Where("COALESCE(metadata->'ad_referral'->>'received_at', '') <= ?", adReferral["received_at"]).
+		Update("metadata",
+			gorm.Expr("COALESCE(metadata, '{}'::jsonb) || jsonb_build_object('ad_referral', ?::jsonb)", string(data)),
+		)
+	if result.Error != nil {
+		a.Log.Error("Failed to store ad referral", "error", result.Error, "contact_id", contact.ID)
+		return
+	}
+	if result.RowsAffected == 0 {
+		a.Log.Info("Skipped ad referral older than the contact's latest", "contact_id", contact.ID)
 		return
 	}
 	if contact.Metadata == nil {
 		contact.Metadata = models.JSONB{}
 	}
 	contact.Metadata["ad_referral"] = adReferral
+}
+
+// messageSentAt returns when the user sent msg, from its Unix timestamp. It
+// falls back to now if the timestamp is missing or invalid.
+func messageSentAt(msg IncomingTextMessage) time.Time {
+	if secs, err := strconv.ParseInt(msg.Timestamp, 10, 64); err == nil && secs > 0 {
+		return time.Unix(secs, 0)
+	}
+	return time.Now()
 }
 
 // contactAdReferral is the flat copy of a referral kept on the contact, so
@@ -230,7 +250,6 @@ func (a *App) processIncomingMessageFull(phoneNumberID string, msg IncomingTextM
 	}
 
 	a.storeContactBSUID(contact, msg.FromUserID)
-	a.storeAdReferral(contact, msg.Referral)
 
 	// Dispatch webhook if new contact was created
 	if isNewContact {
@@ -255,7 +274,11 @@ func (a *App) processIncomingMessageFull(phoneNumberID string, msg IncomingTextM
 	if msg.Context != nil && msg.Context.ID != "" {
 		replyToWAMID = msg.Context.ID
 	}
-	a.saveIncomingMessage(account, contact, msg.ID, messageType, messageText, mediaInfo, replyToWAMID, msg.Referral)
+	// Store the referral on the contact only once the message carrying it is
+	// saved, so the contact never has a referral that no message or webhook has.
+	if a.saveIncomingMessage(account, contact, msg.ID, messageType, messageText, mediaInfo, replyToWAMID, msg.Referral) {
+		a.storeAdReferral(contact, msg.Referral, messageSentAt(msg))
+	}
 
 	// Clear chatbot tracking since client has replied
 	a.ClearContactChatbotTracking(contact.ID)
@@ -1606,8 +1629,9 @@ type MediaInfo struct {
 	MediaFilename string
 }
 
-// saveIncomingMessage saves an incoming message to the messages table
-func (a *App) saveIncomingMessage(account *models.WhatsAppAccount, contact *models.Contact, whatsappMsgID, msgType, content string, mediaInfo *MediaInfo, replyToWAMID string, referral *whatsapp.Referral) {
+// saveIncomingMessage saves an incoming message to the messages table. It
+// reports whether the message was saved.
+func (a *App) saveIncomingMessage(account *models.WhatsAppAccount, contact *models.Contact, whatsappMsgID, msgType, content string, mediaInfo *MediaInfo, replyToWAMID string, referral *whatsapp.Referral) bool {
 	now := time.Now()
 
 	message := models.Message{
@@ -1647,7 +1671,7 @@ func (a *App) saveIncomingMessage(account *models.WhatsAppAccount, contact *mode
 
 	if err := a.DB.Create(&message).Error; err != nil {
 		a.Log.Error("Failed to save incoming message", "error", err)
-		return
+		return false
 	}
 
 	// If the chatbot will handle this conversation (enabled + no active
@@ -1698,6 +1722,7 @@ func (a *App) saveIncomingMessage(account *models.WhatsAppAccount, contact *mode
 		Direction:        models.DirectionIncoming,
 		Referral:         referral,
 	})
+	return true
 }
 
 // isWithinBusinessHours checks if current time is within configured business hours

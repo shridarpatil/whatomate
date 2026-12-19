@@ -100,7 +100,6 @@ func TestProcessIncomingMessage_StoresAdReferral(t *testing.T) {
 	app, _, account, contact := newAdReferralTestApp(t)
 	msg := adMessage(t, contact.PhoneNumber, testCtwaClid)
 
-	before := time.Now().UTC().Add(-time.Minute)
 	app.processIncomingMessageFull(account.PhoneID, msg, "Sheena Nelson")
 	app.WaitForBackgroundTasks()
 
@@ -125,9 +124,8 @@ func TestProcessIncomingMessage_StoresAdReferral(t *testing.T) {
 	assert.Equal(t, "Hi there! Let us know how we can help!", adReferral["welcome_message"])
 	assert.NotContains(t, adReferral, "image_url", "signed CDN links expire, so the contact copy leaves them out")
 
-	receivedAt, err := time.Parse(time.RFC3339, adReferral["received_at"].(string))
-	require.NoError(t, err)
-	assert.False(t, receivedAt.Before(before))
+	// received_at is when the user sent the message, from its timestamp.
+	assert.Equal(t, time.Unix(1750275992, 0).UTC().Format(time.RFC3339), adReferral["received_at"])
 }
 
 // External systems need the click ID in the message.incoming webhook to
@@ -248,4 +246,67 @@ func TestProcessIncomingMessage_NoReferralLeavesMetadataAlone(t *testing.T) {
 	}
 	require.NoError(t, json.Unmarshal(rawBody, &payload))
 	assert.NotContains(t, payload.Data, "referral")
+}
+
+// Meta can deliver an older ad message after a newer one, for example when
+// it retries a webhook. The contact must keep the ad the user tapped last,
+// while the older message still keeps its own referral.
+func TestProcessIncomingMessage_OlderAdReferralDoesNotReplaceNewer(t *testing.T) {
+	app, _, account, contact := newAdReferralTestApp(t)
+
+	newer := adMessage(t, contact.PhoneNumber, "clid-newer")
+	newer.Timestamp = "1750276000"
+	older := adMessage(t, contact.PhoneNumber, "clid-older")
+	older.Timestamp = "1750275000"
+
+	app.processIncomingMessageFull(account.PhoneID, newer, "Sheena Nelson")
+	app.processIncomingMessageFull(account.PhoneID, older, "Sheena Nelson")
+	app.WaitForBackgroundTasks()
+
+	updated := reloadContact(t, app, contact.ID)
+	adReferral, ok := updated.Metadata["ad_referral"].(map[string]any)
+	require.True(t, ok, "contact metadata should have ad_referral, got %v", updated.Metadata)
+	assert.Equal(t, "clid-newer", adReferral["ctwa_clid"])
+	assert.Equal(t, time.Unix(1750276000, 0).UTC().Format(time.RFC3339), adReferral["received_at"])
+
+	message := findIncomingMessage(t, app, older.ID)
+	referral, ok := message.Metadata["referral"].(map[string]any)
+	require.True(t, ok, "older message should keep its referral, got %v", message.Metadata)
+	assert.Equal(t, "clid-older", referral["ctwa_clid"])
+}
+
+// Postgres jsonb can't store a NUL character. One in the ad's text must not
+// stop the message from being saved.
+func TestProcessIncomingMessage_AdReferralWithNULIsSaved(t *testing.T) {
+	app, _, account, contact := newAdReferralTestApp(t)
+
+	raw, err := json.Marshal(map[string]any{
+		"referral": map[string]any{
+			"source_id":   "120226305854810726",
+			"source_type": "ad",
+			"body":        "Summer\x00 Succulents",
+			"ctwa_clid":   testCtwaClid,
+		},
+		"from":      contact.PhoneNumber,
+		"id":        "wamid.nul_" + uuid.New().String()[:8],
+		"timestamp": "1750275992",
+		"type":      "text",
+		"text":      map[string]any{"body": "Hi"},
+	})
+	require.NoError(t, err)
+	var msg IncomingTextMessage
+	require.NoError(t, json.Unmarshal(raw, &msg))
+
+	app.processIncomingMessageFull(account.PhoneID, msg, "Sheena Nelson")
+	app.WaitForBackgroundTasks()
+
+	message := findIncomingMessage(t, app, msg.ID)
+	referral, ok := message.Metadata["referral"].(map[string]any)
+	require.True(t, ok, "message metadata should have a referral object, got %v", message.Metadata)
+	assert.Equal(t, "Summer Succulents", referral["body"])
+
+	updated := reloadContact(t, app, contact.ID)
+	adReferral, ok := updated.Metadata["ad_referral"].(map[string]any)
+	require.True(t, ok, "contact metadata should have ad_referral, got %v", updated.Metadata)
+	assert.Equal(t, testCtwaClid, adReferral["ctwa_clid"])
 }
