@@ -1,4 +1,4 @@
-import { test, expect } from '@playwright/test'
+import { test, expect, type Page } from '@playwright/test'
 import { ApiHelper, loginAsAdmin } from '../../helpers'
 import { ChatbotFlowBuilderPage } from '../../pages'
 
@@ -169,9 +169,10 @@ test.describe('Chatbot Flow Builder - Other node types', () => {
 // but the saved route no longer matched what WhatsApp sends back, so the
 // bot stopped at that button.
 test.describe('Chatbot Flow Builder - Button id edits', () => {
-  test('editing a button id keeps its connection', async ({ page, request }) => {
-    const api = new ApiHelper(request)
-    await api.loginAsAdmin()
+  type SavedEdge = { from: string; to: string; condition: string }
+
+  // A "menu" buttons node whose two buttons route to "svc" and "sales".
+  async function openMenuFlow(page: Page, api: ApiHelper, first: string, second: string) {
     const created = await api.post('/api/chatbot/flows', {
       name: `Button id edit ${Date.now()}`,
       graph: {
@@ -183,8 +184,8 @@ test.describe('Chatbot Flow Builder - Button id edits', () => {
             config: {
               body: 'How can we help?',
               buttons: [
-                { id: 'btn_service', title: 'Service', type: 'reply' },
-                { id: 'btn_sales', title: 'Sales', type: 'reply' },
+                { id: first, title: 'Service', type: 'reply' },
+                { id: second, title: 'Sales', type: 'reply' },
               ],
             },
           },
@@ -192,32 +193,82 @@ test.describe('Chatbot Flow Builder - Button id edits', () => {
           { id: 'sales', type: 'message', label: 'Sales reply', position: { x: 450, y: 220 }, config: { body: 'Sales' } },
         ],
         edges: [
-          { from: 'menu', to: 'svc', condition: 'button:btn_service' },
-          { from: 'menu', to: 'sales', condition: 'button:btn_sales' },
+          { from: 'menu', to: 'svc', condition: `button:${first}` },
+          { from: 'menu', to: 'sales', condition: `button:${second}` },
         ],
       },
     })
     expect(created.ok()).toBeTruthy()
-    const flowId = (await created.json()).data.id
+    const flowId: string = (await created.json()).data.id
+    await loginAsAdmin(page)
+    await page.goto(`/chatbot/flows/${flowId}/edit`)
+    await page.locator('.vue-flow__node').filter({ hasText: 'Main menu' }).click()
+    return flowId
+  }
 
+  async function saveAndReadEdges(page: Page, api: ApiHelper, flowId: string): Promise<SavedEdge[]> {
+    await page.getByRole('button', { name: 'Save flow' }).click()
+    await expect(page.getByText('Flow saved successfully')).toBeVisible()
+    const saved = await (await api.get(`/api/chatbot/flows/${flowId}`)).json()
+    // Only the menu's edges: the editor also saves an edge from its start node.
+    return (saved.data.graph.edges as SavedEdge[]).filter((e) => e.from === 'menu')
+  }
+
+  test('typing a new id keeps its connection', async ({ page, request }) => {
+    const api = new ApiHelper(request)
+    await api.loginAsAdmin()
+    const flowId = await openMenuFlow(page, api, 'btn_service', 'btn_sales')
     try {
-      await loginAsAdmin(page)
-      await page.goto(`/chatbot/flows/${flowId}/edit`)
-      await page.locator('.vue-flow__node').filter({ hasText: 'Main menu' }).click()
-
       const idInput = page.getByPlaceholder('button_id').first()
       await expect(idInput).toHaveValue('btn_service')
-      await idInput.fill('btn_service_query')
+      // One key at a time, as a person types: the input must keep focus
+      // after each keystroke or the rest of the text lands nowhere.
+      await idInput.click()
+      await idInput.press('End')
+      await idInput.pressSequentially('_query')
+      await expect(idInput).toHaveValue('btn_service_query')
       await expect(page.locator('.vue-flow__edge').filter({ hasText: 'button:btn_service_query' })).toHaveCount(1)
 
-      await page.getByRole('button', { name: 'Save flow' }).click()
-      await expect(page.getByText('Flow saved successfully')).toBeVisible()
-
-      const saved = await (await api.get(`/api/chatbot/flows/${flowId}`)).json()
-      const edges: { from: string; to: string; condition: string }[] = saved.data.graph.edges
+      const edges = await saveAndReadEdges(page, api, flowId)
+      expect(edges).toHaveLength(2)
       expect(edges).toContainEqual({ from: 'menu', to: 'svc', condition: 'button:btn_service_query' })
       expect(edges).toContainEqual({ from: 'menu', to: 'sales', condition: 'button:btn_sales' })
-      expect(edges.some((e) => e.condition === 'button:btn_service')).toBe(false)
+    } finally {
+      await api.del(`/api/chatbot/flows/${flowId}`)
+    }
+  })
+
+  test('an id that briefly matches another button does not take its connection', async ({ page, request }) => {
+    const api = new ApiHelper(request)
+    await api.loginAsAdmin()
+    const flowId = await openMenuFlow(page, api, 'btn_a', 'btn_ab')
+    try {
+      const idInput = page.getByPlaceholder('button_id').nth(1)
+      await idInput.click()
+      await idInput.press('End')
+      await idInput.press('Backspace') // btn_a: same as the first button
+      await idInput.pressSequentially('c') // btn_ac
+      await expect(idInput).toHaveValue('btn_ac')
+
+      const edges = await saveAndReadEdges(page, api, flowId)
+      expect(edges).toHaveLength(2)
+      expect(edges).toContainEqual({ from: 'menu', to: 'svc', condition: 'button:btn_a' })
+      expect(edges).toContainEqual({ from: 'menu', to: 'sales', condition: 'button:btn_ac' })
+    } finally {
+      await api.del(`/api/chatbot/flows/${flowId}`)
+    }
+  })
+
+  test('deleting a button removes its connection', async ({ page, request }) => {
+    const api = new ApiHelper(request)
+    await api.loginAsAdmin()
+    const flowId = await openMenuFlow(page, api, 'btn_service', 'btn_sales')
+    try {
+      await page.locator('[data-button-config]').first().getByRole('button', { name: 'Delete' }).click()
+      await expect(page.locator('[data-button-config]')).toHaveCount(1)
+
+      const edges = await saveAndReadEdges(page, api, flowId)
+      expect(edges).toEqual([{ from: 'menu', to: 'sales', condition: 'button:btn_sales' }])
     } finally {
       await api.del(`/api/chatbot/flows/${flowId}`)
     }

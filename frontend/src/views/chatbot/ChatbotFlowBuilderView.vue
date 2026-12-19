@@ -2,9 +2,9 @@
 import { ref, computed, onMounted, markRaw, watch, nextTick } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRoute, useRouter } from 'vue-router'
-import { useVueFlow, MarkerType, type NodeMouseEvent, type Edge, type EdgeMouseEvent, type Connection } from '@vue-flow/core'
+import { useVueFlow, MarkerType, type NodeMouseEvent, type Edge, type GraphEdge, type EdgeMouseEvent, type Connection } from '@vue-flow/core'
 import { toast } from '@/lib/toast'
-import { renamedButtonId } from '@/lib/whatsappButtons'
+import { ButtonEdgeTracker, type ButtonChange, type ButtonEdgePlan } from '@/lib/buttonEdges'
 
 import FlowCanvas from '@/components/shared/FlowCanvas.vue'
 import { chatbotService } from '@/services/api'
@@ -337,11 +337,17 @@ function onEdgeUpdate({ edge, connection }: { edge: Edge; connection: Connection
   hasUnsavedChanges.value = true
 }
 
-function onUpdateNode(updated: ChatNode) {
+function onUpdateNode(updated: ChatNode, buttonChange?: ButtonChange) {
   const node = nodes.value.find((n) => n.id === updated.id)
   if (!node) return
-  const renamed = node.type === 'buttons'
-    ? renamedButtonId(node.data?.config?.buttons || [], updated.config?.buttons || [])
+  const plan = node.type === 'buttons'
+    ? buttonEdges.update(
+        node.id,
+        node.data?.config?.buttons || [],
+        updated.config?.buttons || [],
+        buttonChange,
+        edges.value.filter((e) => e.source === node.id),
+      )
     : null
   if (updated.type !== node.type) {
     // "Text" nodes flip between v2 message / prompt when the author
@@ -354,34 +360,27 @@ function onUpdateNode(updated: ChatNode) {
     label: updated.label,
     config: updated.config,
   }
-  if (renamed) moveButtonEdge(node.id, renamed.from, renamed.to)
+  if (plan) applyButtonEdgePlan(plan)
   hasUnsavedChanges.value = true
 }
 
-// An edge leaving a buttons node is keyed by the button id: its sourceHandle
-// is saved as the route condition "button:<id>". When the id is edited, move
-// the edge to the new handle; otherwise the line stays drawn but the saved
-// route no longer matches the id WhatsApp sends back, and the bot stops (#441).
-function moveButtonEdge(nodeId: string, fromId: string, toId: string) {
-  const oldHandle = `button:${fromId}`
-  const newHandle = `button:${toId}`
-  const stale = edges.value.filter((e) => e.source === nodeId && e.sourceHandle === oldHandle)
-  if (stale.length === 0) return
-  removeEdges(stale)
+// An edge leaving a buttons node is saved as the route "button:<id>", and
+// the id is editable. The tracker keeps each edge with its button while the
+// id is edited, and drops the edge when the button is deleted (#441).
+const buttonEdges = new ButtonEdgeTracker<Edge>()
+
+function applyButtonEdgePlan(plan: ButtonEdgePlan<Edge>) {
+  if (plan.remove.length) removeEdges(plan.remove)
+  if (!plan.place.length) return
   // Wait for the node to render its new handle before attaching to it.
   nextTick(() => {
     addEdges(
-      stale.map((e) => ({
-        id: e.id,
-        source: e.source,
-        target: e.target,
-        sourceHandle: newHandle,
-        targetHandle: e.targetHandle,
-        type: 'default',
-        animated: true,
-        markerEnd: MarkerType.ArrowClosed,
-        label: newHandle,
-      })),
+      plan.place.map(({ edge, handle }) => {
+        // Drop the fields Vue Flow computes for a drawn edge; keep the rest.
+        const { sourceNode: _s, targetNode: _t, sourceX: _sx, sourceY: _sy, targetX: _tx, targetY: _ty, ...rest } = edge as GraphEdge
+        void _s; void _t; void _sx; void _sy; void _tx; void _ty
+        return { ...rest, sourceHandle: handle, label: handle }
+      }),
     )
     spreadParallelLabels()
   })
@@ -400,6 +399,7 @@ function confirmDeleteSelectedNode() {
   const nodeId = node.id
   const connected = edges.value.filter((e) => e.source === nodeId || e.target === nodeId)
   if (connected.length > 0) removeEdges(connected)
+  buttonEdges.forgetNode(nodeId)
   removeNodes([nodeId])
   selectedNodeId.value = null
   showDeleteNodeConfirm.value = false
@@ -472,6 +472,7 @@ const previewGraph = computed<ChatFlowGraph | null>(() => {
 })
 
 function loadGraph(graph: ChatFlowGraph) {
+  buttonEdges.reset()
   // Legacy graphs (saved before the start sentinel landed) may have an
   // entry_node that points at a real action node. Inject a start node
   // and rewire so the editor always shows a fixed entry point.
