@@ -1123,3 +1123,35 @@ func TestReplaceTemplateContent_NoParams(t *testing.T) {
 
 	assert.Equal(t, "Hello, your order is ready!", result)
 }
+
+// New must honour whatsapp.base_url like the API server, otherwise campaign
+// sends bypass a configured proxy or test double and go straight to Meta.
+func TestNew_UsesConfiguredWhatsAppBaseURL(t *testing.T) {
+	rdb := testutil.SetupTestRedis(t)
+	if rdb == nil {
+		t.Skip("TEST_REDIS_URL not set, skipping worker construction test")
+	}
+
+	var gotPath string
+	server := httptest.NewServer(http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
+		gotPath = r.URL.Path
+		rw.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(rw).Encode(map[string]any{
+			"messages": []map[string]any{{"id": "wamid.baseurl"}},
+		})
+	}))
+	defer server.Close()
+
+	cfg := &config.Config{}
+	cfg.WhatsApp.BaseURL = server.URL
+
+	w, err := New(cfg, nil, rdb, testutil.NopLogger())
+	require.NoError(t, err)
+
+	account := &whatsapp.Account{PhoneID: "phone-1", APIVersion: "v21.0", AccessToken: "test-token"}
+	msgID, err := w.WhatsApp.SendTemplateMessage(context.Background(), account,
+		whatsapp.Recipient{Phone: "15550001111"}, "tpl", "en", nil)
+	require.NoError(t, err)
+	assert.Equal(t, "wamid.baseurl", msgID)
+	assert.Equal(t, "/v21.0/phone-1/messages", gotPath)
+}
