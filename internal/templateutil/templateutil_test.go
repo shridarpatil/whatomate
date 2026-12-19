@@ -234,3 +234,19 @@ func TestTemplateMessageData(t *testing.T) {
 	_, hasHeader := data["header"]
 	assert.False(t, hasHeader)
 }
+
+func TestResolveButtons_URLs(t *testing.T) {
+	buttons := []any{
+		map[string]any{"type": "URL", "text": "Static", "url": "https://x.test/shop"},
+		map[string]any{"type": "URL", "text": "Unfilled", "url": "https://x.test/o/{{1}}"},
+		map[string]any{"type": "URL", "text": "Dollar", "url": "https://x.test/r/{{1}}"},
+	}
+	got := ResolveButtons(buttons, map[string]string{"2": "ref$1abc"})
+
+	assert.Equal(t, "https://x.test/shop", got[0].(map[string]any)["url"])
+	_, hasURL := got[1].(map[string]any)["url"]
+	assert.False(t, hasURL, "a URL with an unfilled variable is dropped")
+	assert.Equal(t, "Unfilled", got[1].(map[string]any)["text"])
+	assert.Equal(t, "https://x.test/r/ref$1abc", got[2].(map[string]any)["url"], "$ in the value is literal")
+	assert.Equal(t, "https://x.test/o/{{1}}", buttons[1].(map[string]any)["url"], "template buttons are not mutated")
+}

@@ -2219,7 +2219,7 @@ async function sendMediaMessage() {
 
                     <!-- Interactive buttons - WhatsApp style -->
                     <div v-if="getInteractiveButtons(message).length > 0" class="vstack gap-1 mt-4" data-interactive-buttons>
-                      <template v-for="btn in getInteractiveButtons(message)" :key="btn.id">
+                      <template v-for="(btn, btnIdx) in getInteractiveButtons(message)" :key="btnIdx">
                         <a
                           v-if="btn.type === 'URL' && btn.url"
                           :href="btn.url"

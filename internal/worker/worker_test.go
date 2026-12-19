@@ -3,6 +3,7 @@ package worker
 import (
 	"context"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -1168,4 +1169,54 @@ func TestWorker_HandleRecipientJob_StoresHeaderAndButtons(t *testing.T) {
 	require.Len(t, buttons, 2)
 	assert.Equal(t, "Stop promotions", buttons[0].(map[string]any)["text"])
 	assert.Equal(t, "https://shop.test", buttons[1].(map[string]any)["url"])
+}
+
+// A null header param must be skipped when sending, as it is in the stored
+// chat copy, so both use the template params. A URL button whose variable
+// isn't filled is stored without its URL, so the chat doesn't link to it.
+func TestWorker_HandleRecipientJob_NullHeaderParamAndUnfilledURL(t *testing.T) {
+	w := testWorker(t)
+	org, account, template, campaign, recipient := createTestCampaignData(t, w)
+
+	template.HeaderType = "TEXT"
+	template.HeaderContent = "Hi {{1}}"
+	template.Buttons = models.JSONBArray{
+		map[string]any{"type": "URL", "text": "Track", "url": "https://shop.test/o/{{1}}"},
+	}
+	require.NoError(t, w.DB.Save(template).Error)
+
+	var sent []byte
+	server := httptest.NewServer(http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
+		sent, _ = io.ReadAll(r.Body)
+		rw.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(rw).Encode(map[string]any{
+			"messages": []map[string]any{{"id": "wamid.hdr2"}},
+		})
+	}))
+	defer server.Close()
+	require.NoError(t, w.DB.Model(account).Update("api_version", "v21.0").Error)
+	w.WhatsApp = whatsapp.NewWithBaseURL(w.Log, server.URL)
+
+	job := &queue.RecipientJob{
+		CampaignID:     campaign.ID,
+		RecipientID:    recipient.ID,
+		OrganizationID: org.ID,
+		PhoneNumber:    recipient.PhoneNumber,
+		RecipientName:  recipient.RecipientName,
+		TemplateParams: recipient.TemplateParams,
+		HeaderParams:   models.JSONB{"1": nil},
+	}
+	require.NoError(t, w.HandleRecipientJob(context.Background(), job))
+
+	assert.NotContains(t, string(sent), "<nil>")
+	assert.Contains(t, string(sent), `"text":"John"`)
+
+	var message models.Message
+	require.NoError(t, w.DB.Where("template_name = ?", template.Name).First(&message).Error)
+	assert.Equal(t, "Hi John", message.InteractiveData["header"])
+	buttons, ok := message.InteractiveData["buttons"].([]any)
+	require.True(t, ok)
+	require.Len(t, buttons, 1)
+	_, hasURL := buttons[0].(map[string]any)["url"]
+	assert.False(t, hasURL)
 }

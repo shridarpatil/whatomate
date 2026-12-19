@@ -283,11 +283,13 @@ func (w *Worker) sendTemplateMessage(ctx context.Context, account *models.WhatsA
 	var headerParams map[string]string
 	if template.HeaderType == "TEXT" {
 		if hNames := templateutil.ExtParamNames(template.HeaderContent); len(hNames) == 1 {
+			// Skip null and empty values the same way the stored chat copy
+			// does (jsonbToStrings), so both show the same header.
 			name := hNames[0]
-			if raw, ok := recipient.HeaderParams[name]; ok {
-				headerParams = map[string]string{name: fmt.Sprintf("%v", raw)}
-			} else if raw, ok := recipient.TemplateParams[name]; ok {
-				headerParams = map[string]string{name: fmt.Sprintf("%v", raw)}
+			if v := paramString(recipient.HeaderParams[name]); v != "" {
+				headerParams = map[string]string{name: v}
+			} else if v := paramString(recipient.TemplateParams[name]); v != "" {
+				headerParams = map[string]string{name: v}
 			}
 		}
 	}
@@ -325,6 +327,15 @@ func (w *Worker) Close() error {
 		return w.Consumer.Close()
 	}
 	return nil
+}
+
+// paramString formats a JSONB param value, or returns "" for a missing or
+// null one.
+func paramString(v any) string {
+	if v == nil {
+		return ""
+	}
+	return fmt.Sprintf("%v", v)
 }
 
 // jsonbToStrings flattens a JSONB param map into string values.

@@ -211,7 +211,8 @@ func HeaderText(headerType, headerContent string, params, fallback map[string]st
 
 // ResolveButtons copies a template's buttons for storing on a sent message,
 // filling the dynamic part of URL buttons from urlParams (keyed by button
-// index, as sent to Meta). Buttons without a value keep their template URL.
+// index, as sent to Meta). A URL that still has a variable is dropped, so the
+// chat doesn't link to a broken address.
 func ResolveButtons(buttons []any, urlParams map[string]string) []any {
 	out := make([]any, len(buttons))
 	for i, btn := range buttons {
@@ -227,7 +228,13 @@ func ResolveButtons(buttons []any, urlParams map[string]string) []any {
 		if resolved["type"] == "URL" {
 			if urlStr, ok := resolved["url"].(string); ok {
 				if val, exists := urlParams[fmt.Sprintf("%d", i)]; exists {
-					resolved["url"] = ParameterPattern.ReplaceAllString(urlStr, val)
+					// Literal, so a "$" in the value isn't read as a group reference.
+					urlStr = ParameterPattern.ReplaceAllLiteralString(urlStr, val)
+				}
+				if ParameterPattern.MatchString(urlStr) {
+					delete(resolved, "url")
+				} else {
+					resolved["url"] = urlStr
 				}
 			}
 		}
