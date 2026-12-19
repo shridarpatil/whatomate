@@ -427,21 +427,24 @@ func (Message) TableName() string {
 // Template represents a WhatsApp message template
 type Template struct {
 	BaseModel
-	OrganizationID  uuid.UUID  `gorm:"type:uuid;index;not null" json:"organization_id"`
-	WhatsAppAccount string     `gorm:"size:100;index;not null" json:"whatsapp_account"` // References WhatsAppAccount.Name
-	MetaTemplateID  string     `gorm:"size:100" json:"meta_template_id"`
-	Name            string     `gorm:"size:255;not null" json:"name"`
-	DisplayName     string     `gorm:"size:255" json:"display_name"`
-	Language        string     `gorm:"size:10;not null" json:"language"`
-	Category        string     `gorm:"size:50" json:"category"`                 // MARKETING, UTILITY, AUTHENTICATION
-	Status          string     `gorm:"size:20;default:'PENDING'" json:"status"` // PENDING, APPROVED, REJECTED
-	QualityRating   string     `gorm:"size:50;default:'UNKNOWN'" json:"quality_rating"`
-	HeaderType      string     `gorm:"size:20" json:"header_type"` // TEXT, IMAGE, DOCUMENT, VIDEO
-	HeaderContent   string     `gorm:"type:text" json:"header_content"`
-	BodyContent     string     `gorm:"type:text;not null" json:"body_content"`
-	FooterContent   string     `gorm:"type:text" json:"footer_content"`
-	Buttons         JSONBArray `gorm:"type:jsonb;default:'[]'" json:"buttons"`
-	SampleValues    JSONBArray `gorm:"type:jsonb;default:'[]'" json:"sample_values"`
+	OrganizationID  uuid.UUID `gorm:"type:uuid;index;not null" json:"organization_id"`
+	WhatsAppAccount string    `gorm:"size:100;index;not null" json:"whatsapp_account"` // References WhatsAppAccount.Name
+	MetaTemplateID  string    `gorm:"size:100" json:"meta_template_id"`
+	Name            string    `gorm:"size:255;not null" json:"name"`
+	DisplayName     string    `gorm:"size:255" json:"display_name"`
+	Language        string    `gorm:"size:10;not null" json:"language"`
+	Category        string    `gorm:"size:50" json:"category"`                 // MARKETING, UTILITY, AUTHENTICATION
+	Status          string    `gorm:"size:20;default:'PENDING'" json:"status"` // PENDING, APPROVED, REJECTED
+	QualityRating   string    `gorm:"size:50;default:'UNKNOWN'" json:"quality_rating"`
+	// StatusEventAt is when Meta sent the status webhook last applied to
+	// this template. An older webhook delivered later is ignored.
+	StatusEventAt *time.Time `json:"-"`
+	HeaderType    string     `gorm:"size:20" json:"header_type"` // TEXT, IMAGE, DOCUMENT, VIDEO
+	HeaderContent string     `gorm:"type:text" json:"header_content"`
+	BodyContent   string     `gorm:"type:text;not null" json:"body_content"`
+	FooterContent string     `gorm:"type:text" json:"footer_content"`
+	Buttons       JSONBArray `gorm:"type:jsonb;default:'[]'" json:"buttons"`
+	SampleValues  JSONBArray `gorm:"type:jsonb;default:'[]'" json:"sample_values"`
 
 	// Authentication template fields
 	AddSecurityRecommendation bool `gorm:"default:false" json:"add_security_recommendation"`
