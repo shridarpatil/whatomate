@@ -239,6 +239,22 @@ POST /api/webhook
 
 All WhatsApp events are sent to this endpoint.
 
+### Webhook Fields
+
+Meta only sends the fields your app subscribes to. Turn them on in **App Dashboard → WhatsApp → Configuration** (or **Use cases → Customize → Configuration** for apps made with the "Connect with customers through WhatsApp" use case). Whatomate handles these:
+
+| Field | Needed for |
+|-------|------------|
+| `messages` | Incoming messages and delivery/read status of sent messages |
+| `message_template_status_update` | Template status changes (approved, rejected, paused, disabled). Without it, a template's status only changes when you click **Sync from Meta**. |
+| `user_preferences` | Marketing opt-out and opt-in |
+| `calls` | WhatsApp voice calling |
+| `smb_app_state_sync`, `smb_message_echoes` | Coexistence with the WhatsApp Business app |
+
+<Aside type="note">
+  Meta sends `message_template_status_update` only to the app-level callback URL, never to a per-WABA override callback.
+</Aside>
+
 ## Webhook Events
 
 ### Incoming Message

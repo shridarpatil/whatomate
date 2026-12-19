@@ -597,7 +597,14 @@ async function confirmPublish() {
   isPublishing.value = true
   try {
     const response = await api.post(`/templates/${template.value.id}/publish`)
-    toast.success((response.data as any).data?.message || t('templates.publishSuccess', 'Template published'))
+    const data = (response.data as any).data
+    const message = data?.message || t('templates.publishSuccess', 'Template published')
+    // Meta can reject a template as soon as it is submitted.
+    if (data?.status === 'REJECTED') {
+      toast.warning(message)
+    } else {
+      toast.success(message)
+    }
     publishDialogOpen.value = false
     await loadTemplate()
   } catch (err) {
