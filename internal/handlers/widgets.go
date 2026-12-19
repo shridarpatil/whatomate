@@ -120,7 +120,7 @@ type DataPoint struct {
 // Available data sources and their filterable fields
 var widgetDataSources = map[string][]string{
 	"messages":  {"status", "direction", "message_type", "whatsapp_account"},
-	"contacts":  {"whatsapp_account", "is_read"},
+	"contacts":  {"whatsapp_account", "is_read", "marketing_opt_out"},
 	"campaigns": {"status", "message_status"},
 	"transfers": {"status", "source"},
 	"sessions":  {"status"},
@@ -348,6 +348,10 @@ func (a *App) CreateWidget(r *fastglue.Request) error {
 		IsShared:       isShared,
 	}
 
+	if err := validateWidgetContactCount(widget); err != nil {
+		return r.SendErrorEnvelope(fasthttp.StatusBadRequest, err.Error(), nil, "")
+	}
+
 	if err := a.DB.Create(&widget).Error; err != nil {
 		a.Log.Error("Failed to create widget", "error", err)
 		return r.SendErrorEnvelope(fasthttp.StatusInternalServerError, "Failed to create widget", nil, "")
@@ -484,6 +488,10 @@ func (a *App) UpdateWidget(r *fastglue.Request) error {
 	}
 	if req.GridH != nil {
 		widget.GridH = *req.GridH
+	}
+
+	if err := validateWidgetContactCount(*widget); err != nil {
+		return r.SendErrorEnvelope(fasthttp.StatusBadRequest, err.Error(), nil, "")
 	}
 
 	if err := a.DB.Save(widget).Error; err != nil {
@@ -804,6 +812,19 @@ func (a *App) executeWidgetQuery(orgID uuid.UUID, widget models.Widget, fromStr,
 		}
 	}
 
+	if widget.Config["count_mode"] == "current_total" {
+		query := a.DB.Model(&models.Contact{}).Where("organization_id = ?", orgID)
+		for _, filter := range filters {
+			query = applyFilter("contacts", query, filter)
+		}
+		var count int64
+		if err := query.Count(&count).Error; err != nil {
+			return response, err
+		}
+		response.Value = float64(count)
+		return response, nil
+	}
+
 	// Handle table display type
 	if widget.DisplayType == "table" {
 		if widget.GroupByField != "" {
@@ -1018,9 +1039,10 @@ var allowedFilterFields = map[string]map[string]bool{
 		"template_name":    true,
 	},
 	"contacts": {
-		"status":           true,
-		"assigned_user_id": true,
-		"whatsapp_account": true,
+		"status":            true,
+		"assigned_user_id":  true,
+		"whatsapp_account":  true,
+		"marketing_opt_out": true,
 	},
 	"campaigns": {
 		"status":           true,
@@ -1103,6 +1125,7 @@ func (a *App) getGroupedData(orgID uuid.UUID, widget models.Widget, filters []Fi
 		"message_type": true, "assigned_user_id": true, "channel": true,
 		"is_active": true, "priority": true, "category": true,
 		"type": true, "action_type": true, "provider": true,
+		"marketing_opt_out": true,
 	}
 	if !allowedGroupByFields[widget.GroupByField] {
 		a.Log.Error("Invalid GroupByField", "field", widget.GroupByField)
@@ -1344,6 +1367,19 @@ func buildFilterSQL(dataSource string, filter FilterInput) (string, any, bool) {
 		return "", nil, false
 	}
 	field := filter.Field
+	if dataSource == "contacts" && field == "marketing_opt_out" {
+		if filter.Value != "true" && filter.Value != "false" {
+			return "", nil, false
+		}
+		switch filter.Operator {
+		case "equals":
+			return "marketing_opt_out = ?", filter.Value == "true", true
+		case "not_equals":
+			return "marketing_opt_out != ?", filter.Value == "true", true
+		default:
+			return "", nil, false
+		}
+	}
 	value := filter.Value
 
 	switch filter.Operator {

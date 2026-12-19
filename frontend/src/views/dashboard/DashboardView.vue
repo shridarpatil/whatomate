@@ -427,6 +427,30 @@ const availableFields = computed(() => {
   return source?.fields || []
 })
 
+const supportsCurrentTotal = computed(() =>
+  widgetForm.value.data_source === 'contacts' &&
+  widgetForm.value.metric === 'count' &&
+  widgetForm.value.display_type === 'number'
+)
+const countMode = computed({
+  get: () => widgetForm.value.config.count_mode === 'current_total' ? 'current_total' : 'activity',
+  set: (value: string) => { widgetForm.value.config.count_mode = value }
+})
+const isCurrentTotal = (widget: Pick<DashboardWidget, 'config'>) => widget.config?.count_mode === 'current_total'
+
+watch(supportsCurrentTotal, (supported) => {
+  if (!supported) delete widgetForm.value.config.count_mode
+})
+
+const isMarketingOptOutFilter = (field: string) =>
+  widgetForm.value.data_source === 'contacts' && field === 'marketing_opt_out'
+
+const onFilterFieldChange = (filter: DashboardWidget['filters'][number]) => {
+  if (!isMarketingOptOutFilter(filter.field)) return
+  if (!['equals', 'not_equals'].includes(filter.operator)) filter.operator = 'equals'
+  if (!['true', 'false'].includes(filter.value)) filter.value = 'true'
+}
+
 // Fetch data
 const fetchWidgets = async () => {
   try {
@@ -518,14 +542,14 @@ const openEditWidgetDialog = (widget: DashboardWidget) => {
     data_source: widget.data_source,
     metric: widget.metric,
     field: widget.field,
-    filters: [...widget.filters],
+    filters: widget.filters.map(filter => ({ ...filter })),
     display_type: widget.display_type,
     chart_type: widget.chart_type,
     group_by_field: widget.group_by_field || '',
     show_change: widget.show_change,
     color: widget.color || 'blue',
     size: widget.size,
-    config: widget.config || {},
+    config: { ...widget.config },
     is_shared: widget.is_shared
   }
   // Populate selectedShortcuts from config
@@ -563,6 +587,7 @@ const saveWidget = async () => {
 
   // Build config
   let config: Record<string, any> = { ...widgetForm.value.config }
+  if (!supportsCurrentTotal.value) delete config.count_mode
   if (isShortcuts) {
     config = { shortcuts: [...selectedShortcuts.value] }
   }
@@ -577,7 +602,7 @@ const saveWidget = async () => {
     display_type: widgetForm.value.display_type,
     chart_type: widgetForm.value.chart_type,
     group_by_field: widgetForm.value.group_by_field,
-    show_change: widgetForm.value.show_change,
+    show_change: isCurrentTotal(widgetForm.value) ? false : widgetForm.value.show_change,
     color: widgetForm.value.color,
     size: widgetForm.value.size,
     config,
@@ -775,7 +800,8 @@ onMounted(() => {
             <template v-if="isNumberWidget(widget)">
               <div v-if="isWidgetDataLoading" role="status" class="skeleton line" aria-busy="true"></div>
               <h2 v-else data-widget-value>{{ formatNumber(widgetData[widget.id]?.value || 0) }}</h2>
-              <small v-if="widget.show_change && widgetData[widget.id]" class="hstack items-center gap-1" data-widget-change>
+              <small v-if="isCurrentTotal(widget)" class="text-light">{{ $t('dashboard.currentTotal') }}</small>
+              <small v-else-if="widget.show_change && widgetData[widget.id]" class="hstack items-center gap-1" data-widget-change>
                 <!-- Nothing in the previous period: a percentage would be meaningless. -->
                 <span v-if="!widgetData[widget.id].prev_value" data-trend="flat">
                   {{ widgetData[widget.id].value ? $t('dashboard.newThisPeriod') : $t('dashboard.noActivityYet') }}
@@ -956,6 +982,17 @@ onMounted(() => {
           </select>
         </label>
 
+        <label v-if="supportsCurrentTotal" data-field>
+          {{ $t('dashboard.contactCountMode') }}
+          <select v-model="countMode" aria-describedby="contact-count-hint">
+            <option value="activity">{{ $t('dashboard.activeContacts') }}</option>
+            <option value="current_total">{{ $t('dashboard.currentTotal') }}</option>
+          </select>
+          <small id="contact-count-hint" class="text-light">
+            {{ isCurrentTotal(widgetForm) ? $t('dashboard.currentTotalHint') : $t('dashboard.activeContactsHint') }}
+          </small>
+        </label>
+
         <!-- Chart Type -->
         <label v-if="widgetForm.display_type === 'chart'" data-field>
           {{ $t('dashboard.chartType') }}
@@ -999,15 +1036,23 @@ onMounted(() => {
             {{ $t('dashboard.selectDataSourceFirst') }}
           </small>
           <div v-for="(filter, index) in widgetForm.filters" :key="index" class="hstack items-center gap-2">
-            <select v-model="filter.field" class="flex-1" :aria-label="$t('dashboard.field')">
+            <select v-model="filter.field" class="flex-1" :aria-label="$t('dashboard.field')" @change="onFilterFieldChange(filter)">
               <option value="" disabled>{{ $t('dashboard.field') }}</option>
               <option v-for="field in availableFields" :key="field" :value="field">{{ field }}</option>
             </select>
             <select v-model="filter.operator" class="flex-1" :aria-label="$t('dashboard.operator')">
               <option value="" disabled>{{ $t('dashboard.operator') }}</option>
-              <option v-for="op in operators" :key="op.value" :value="op.value">{{ op.label }}</option>
+              <option
+                v-for="op in (isMarketingOptOutFilter(filter.field) ? operators.filter(op => ['equals', 'not_equals'].includes(op.value)) : operators)"
+                :key="op.value"
+                :value="op.value"
+              >{{ op.label }}</option>
             </select>
-            <input v-model="filter.value" class="flex-1" :placeholder="$t('dashboard.value')" :aria-label="$t('dashboard.value')" />
+            <select v-if="isMarketingOptOutFilter(filter.field)" v-model="filter.value" class="flex-1" :aria-label="$t('dashboard.value')">
+              <option value="true">{{ $t('dashboard.booleanTrue') }}</option>
+              <option value="false">{{ $t('dashboard.booleanFalse') }}</option>
+            </select>
+            <input v-else v-model="filter.value" class="flex-1" :placeholder="$t('dashboard.value')" :aria-label="$t('dashboard.value')" />
             <button
               type="button"
               class="ghost icon shrink-0"
@@ -1029,7 +1074,7 @@ onMounted(() => {
         </label>
 
         <!-- Options -->
-        <label v-if="widgetForm.display_type === 'number' || widgetForm.display_type === 'percentage'" class="hstack items-center gap-2">
+        <label v-if="!isCurrentTotal(widgetForm) && (widgetForm.display_type === 'number' || widgetForm.display_type === 'percentage')" class="hstack items-center gap-2">
           <input v-model="widgetForm.show_change" type="checkbox" role="switch" />
           {{ $t('dashboard.showPercentChange') }}
         </label>
