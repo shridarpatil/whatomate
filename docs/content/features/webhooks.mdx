@@ -53,7 +53,37 @@ Every delivery is a `POST` with `Content-Type: application/json` and a `User-Age
 }
 ```
 
-The `data` object depends on the event — message events carry `message_id`, `contact_id`, `contact_phone`, `contact_name`, `message_type`, `content`, and `whatsapp_account`, and `message.incoming` additionally carries `reply_to_message_id` when the incoming message is a reply; transfer events carry `transfer_id`, the contact fields, `source`, and (once assigned) `agent_id` / `agent_name`. Any custom headers you configured on the webhook are added to the request.
+The `data` object depends on the event — message events carry `message_id`, `contact_id`, `contact_phone`, `contact_name`, `message_type`, `content`, and `whatsapp_account`, and `message.incoming` additionally carries `reply_to_message_id` when the incoming message is a reply, and `referral` when the contact sent it from a Click-to-WhatsApp ad or post (see [Ad referral](#ad-referral)); transfer events carry `transfer_id`, the contact fields, `source`, and (once assigned) `agent_id` / `agent_name`. Any custom headers you configured on the webhook are added to the request.
+
+### Ad referral
+
+A message sent from a Click-to-WhatsApp ad or post carries the ad in `data.referral`, with the same fields Meta sends:
+
+```json
+{
+  "event": "message.incoming",
+  "timestamp": "2026-12-17T10:30:00Z",
+  "data": {
+    "message_id": "uuid",
+    "content": "Can I get more info about this?",
+    "referral": {
+      "source_url": "https://fb.me/3cr4Wqqkv",
+      "source_id": "120226305854810726",
+      "source_type": "ad",
+      "headline": "Chat with us",
+      "body": "Summer Succulents are here!",
+      "media_type": "image",
+      "image_url": "https://scontent.xx.fbcdn.net/...",
+      "ctwa_clid": "Aff-n8ZTODiE79d22KtAwQKj9e_mIEOOj27vD...",
+      "welcome_message": { "text": "Hi there! Let us know how we can help!" }
+    }
+  }
+}
+```
+
+Meta sends the referral only on the message that came from the ad, so store it when it arrives. To report a later sale or lead back to Meta through the Conversions API, send the `ctwa_clid`. Meta calls `ctwa_clid` a personal identifier, so treat it like other personal data. It is missing for ads shown in WhatsApp Status and for posts.
+
+Whatomate also keeps the latest referral, `ctwa_clid` included, in the contact's `metadata.ad_referral`. Agents see it in the contact panel, and anything that receives the contact's metadata, such as a custom action, receives it too.
 
 ## Verifying the signature
 

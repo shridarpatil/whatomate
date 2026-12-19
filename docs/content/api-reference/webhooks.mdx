@@ -303,6 +303,8 @@ Triggered when a new message is received.
 }
 ```
 
+A message sent from a Click-to-WhatsApp ad or post also has a `referral` object with the ad's details and its click ID (`ctwa_clid`). Whatomate saves it on the message and the contact and adds it to the `message.incoming` webhook. See [Ad referral](/whatomate/features/webhooks#ad-referral).
+
 ### Message Status Update
 
 Triggered when a message status changes.
