@@ -55,6 +55,7 @@ type MessageResponse struct {
 	MediaMimeType    string               `json:"media_mime_type,omitempty"`
 	MediaFilename    string               `json:"media_filename,omitempty"`
 	InteractiveData  models.JSONB         `json:"interactive_data,omitempty"`
+	FlowResponse     models.JSONB         `json:"flow_response,omitempty"`
 	Status           models.MessageStatus `json:"status"`
 	WAMID            string               `json:"wamid"`
 	Error            string               `json:"error_message"`
@@ -363,7 +364,7 @@ func (a *App) GetMessages(r *fastglue.Request) error {
 			messages[i], messages[j] = messages[j], messages[i]
 		}
 
-		response := a.buildMessagesResponse(messages)
+		response := a.buildMessagesResponse(messages, a.ShouldMaskPhoneNumbers(orgID))
 		return r.SendEnvelope(map[string]any{
 			"messages": response,
 			"total":    total,
@@ -398,7 +399,7 @@ func (a *App) GetMessages(r *fastglue.Request) error {
 	// Mark messages as read
 	a.markMessagesAsRead(orgID, contactID, &contact)
 
-	response := a.buildMessagesResponse(messages)
+	response := a.buildMessagesResponse(messages, a.ShouldMaskPhoneNumbers(orgID))
 	return r.SendEnvelope(map[string]any{
 		"messages": response,
 		"total":    total,
@@ -409,7 +410,7 @@ func (a *App) GetMessages(r *fastglue.Request) error {
 }
 
 // buildMessagesResponse converts messages to response format
-func (a *App) buildMessagesResponse(messages []models.Message) []MessageResponse {
+func (a *App) buildMessagesResponse(messages []models.Message, maskPhones bool) []MessageResponse {
 	response := make([]MessageResponse, len(messages))
 	for i, m := range messages {
 		var content any
@@ -429,6 +430,7 @@ func (a *App) buildMessagesResponse(messages []models.Message) []MessageResponse
 			MediaMimeType:   m.MediaMimeType,
 			MediaFilename:   m.MediaFilename,
 			InteractiveData: m.InteractiveData,
+			FlowResponse:    maskFlowResponse(m.FlowResponse, maskPhones),
 			Status:          m.Status,
 			WAMID:           m.WhatsAppMessageID,
 			Error:           m.ErrorMessage,
@@ -1634,4 +1636,53 @@ func (a *App) buildContactResponse(contact *models.Contact, orgID uuid.UUID) Con
 		CreatedAt:          contact.CreatedAt,
 		UpdatedAt:          contact.UpdatedAt,
 	}
+}
+
+// maskFlowResponse returns a copy of a Flow submission with every answer that
+// looks like a phone number masked, for organizations that mask phone numbers.
+// Contacts can type phone numbers into Flow fields, so they are masked like
+// profile names. Outgoing webhooks keep the original answers.
+func maskFlowResponse(response models.JSONB, mask bool) models.JSONB {
+	if !mask || response == nil {
+		return response
+	}
+	masked := make(models.JSONB, len(response))
+	for key, value := range response {
+		masked[key] = maskFlowValue(value)
+	}
+	return masked
+}
+
+func maskFlowValue(value any) any {
+	switch v := value.(type) {
+	case string:
+		return utils.MaskIfPhoneNumber(v)
+	case json.Number:
+		return maskNumberIfPhone(value, v.String())
+	case float64:
+		return maskNumberIfPhone(value, strconv.FormatFloat(v, 'f', -1, 64))
+	case []any:
+		out := make([]any, len(v))
+		for i, item := range v {
+			out[i] = maskFlowValue(item)
+		}
+		return out
+	case map[string]any:
+		out := make(map[string]any, len(v))
+		for k, item := range v {
+			out[k] = maskFlowValue(item)
+		}
+		return out
+	default:
+		return value
+	}
+}
+
+// maskNumberIfPhone masks a numeric answer only when it looks like a phone
+// number, keeping other numbers (counts, amounts) as numbers.
+func maskNumberIfPhone(value any, text string) any {
+	if utils.LooksLikePhoneNumber(text) {
+		return utils.MaskPhoneNumber(text)
+	}
+	return value
 }

@@ -51,6 +51,7 @@ import {
 } from '@/lib/icons'
 import { roleLabel } from '@/lib/status'
 import { getInitials } from '@/lib/utils'
+import { flowResponseFields } from '@/lib/flowResponse'
 import { useInfiniteScroll } from '@/composables/useInfiniteScroll'
 import CannedResponsePicker from '@/components/chat/CannedResponsePicker.vue'
 import PreviewButtonGroup from '@/components/chatbot/flow-preview/PreviewButtonGroup.vue'
@@ -2212,6 +2213,18 @@ async function sendMediaMessage() {
                     <p v-else-if="isMediaMessage(message) && !message.media_url" class="text-light">
                       <em>[{{ message.message_type.charAt(0).toUpperCase() + message.message_type.slice(1) }}]</em>
                     </p>
+                    <!-- WhatsApp Flow submission: the answers the contact filled in -->
+                    <dl
+                      v-if="message.message_type === 'nfm_reply' && flowResponseFields(message.flow_response).length > 0"
+                      data-facts
+                      data-flow-response
+                      class="mt-2"
+                    >
+                      <template v-for="field in flowResponseFields(message.flow_response)" :key="field.key">
+                        <dt>{{ field.key }}</dt>
+                        <dd class="pre-wrap">{{ field.value }}</dd>
+                      </template>
+                    </dl>
 
                     <!-- Interactive buttons - WhatsApp style -->
                     <div v-if="getInteractiveButtons(message).length > 0" class="vstack gap-1 mt-4" data-interactive-buttons>

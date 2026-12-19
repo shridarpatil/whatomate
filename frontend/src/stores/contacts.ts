@@ -72,6 +72,8 @@ export interface Message {
       title?: string
     }>
   }
+  // Answers of a WhatsApp Flow submission (message_type 'nfm_reply')
+  flow_response?: Record<string, unknown>
   status: string
   wamid?: string
   error_message?: string
