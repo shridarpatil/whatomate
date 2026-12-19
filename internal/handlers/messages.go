@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
-	"maps"
 	"net/http"
 	"net/url"
 	"path"
@@ -334,9 +333,11 @@ func (a *App) createOutgoingMessage(req OutgoingMessageRequest, opts MessageSend
 				// is only put on the outgoing Meta payload, never stored).
 				msg.MediaFilename = req.HeaderMediaFilename
 			}
-			// Store template buttons so they render in the chat bubble
-			if len(req.Template.Buttons) > 0 {
-				msg.InteractiveData = a.buildInteractiveData(req)
+			// Store the TEXT header and buttons so the chat bubble shows what
+			// the recipient sees (#450, #452).
+			header := templateutil.HeaderText(req.Template.HeaderType, req.Template.HeaderContent, req.HeaderParams, req.BodyParams)
+			if data := templateutil.TemplateMessageData(header, req.Template.Buttons, req.ButtonURLParams); data != nil {
+				msg.InteractiveData = data
 			}
 		}
 	}
@@ -351,36 +352,9 @@ func (a *App) createOutgoingMessage(req OutgoingMessageRequest, opts MessageSend
 	return msg
 }
 
-// buildInteractiveData creates the InteractiveData JSONB for interactive and template messages
+// buildInteractiveData creates the InteractiveData JSONB for interactive messages.
+// Template messages use templateutil.TemplateMessageData instead.
 func (a *App) buildInteractiveData(req OutgoingMessageRequest) models.JSONB {
-	// Template buttons: stored as JSONBArray on Template.Buttons
-	// Resolve dynamic URL params (e.g., {{1}}) before storing
-	if req.Template != nil && len(req.Template.Buttons) > 0 {
-		buttons := make([]any, len(req.Template.Buttons))
-		for i, btn := range req.Template.Buttons {
-			btnMap, ok := btn.(map[string]any)
-			if !ok {
-				buttons[i] = btn
-				continue
-			}
-			resolved := make(map[string]any, len(btnMap))
-			maps.Copy(resolved, btnMap)
-			if resolved["type"] == "URL" {
-				if urlStr, ok := resolved["url"].(string); ok {
-					idx := fmt.Sprintf("%d", i)
-					if val, exists := req.ButtonURLParams[idx]; exists {
-						resolved["url"] = templateutil.ParameterPattern.ReplaceAllString(urlStr, val)
-					}
-				}
-			}
-			buttons[i] = resolved
-		}
-		return models.JSONB{
-			"type":    "button",
-			"buttons": buttons,
-		}
-	}
-
 	switch req.InteractiveType {
 	case "cta_url":
 		return models.JSONB{

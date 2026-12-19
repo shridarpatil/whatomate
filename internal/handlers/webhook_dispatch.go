@@ -13,6 +13,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/shridarpatil/whatomate/internal/models"
+	"github.com/shridarpatil/whatomate/pkg/whatsapp"
 )
 
 // OutboundWebhookPayload represents the structure sent to external webhook endpoints
@@ -40,6 +41,9 @@ type MessageEventData struct {
 	// FlowResponse holds the answers of a WhatsApp Flow submission
 	// (message_type "nfm_reply"), keyed by field name as WhatsApp sends them.
 	FlowResponse models.JSONB `json:"flow_response,omitempty"`
+	// Referral is set on message.incoming when the user sent the message
+	// from a Click-to-WhatsApp ad or post.
+	Referral *whatsapp.Referral `json:"referral,omitempty"`
 }
 
 // ContactEventData represents data for contact events

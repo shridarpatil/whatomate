@@ -61,6 +61,7 @@ export interface Message {
   interactive_data?: {
     type?: string
     body?: string
+    header?: string
     buttons?: Array<{
       type?: string
       reply?: { id: string; title: string }

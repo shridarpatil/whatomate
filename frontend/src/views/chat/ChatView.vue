@@ -2207,6 +2207,10 @@ async function sendMediaMessage() {
                       <em>{{ $t('chat.unsupportedMessage') }}</em>
                     </p>
 
+                    <!-- Template TEXT header (#450) -->
+                    <p v-if="message.message_type === 'template' && message.interactive_data?.header" class="pre-wrap" data-template-header>
+                      <strong>{{ message.interactive_data.header }}</strong>
+                    </p>
                     <!-- Text content (text, button replies and captions) -->
                     <p v-if="getMessageContent(message)" class="pre-wrap">{{ getMessageContent(message) }}</p>
                     <!-- Fallback for media without URL -->
@@ -2228,7 +2232,7 @@ async function sendMediaMessage() {
 
                     <!-- Interactive buttons - WhatsApp style -->
                     <div v-if="getInteractiveButtons(message).length > 0" class="vstack gap-1 mt-4" data-interactive-buttons>
-                      <template v-for="btn in getInteractiveButtons(message)" :key="btn.id">
+                      <template v-for="(btn, btnIdx) in getInteractiveButtons(message)" :key="btnIdx">
                         <a
                           v-if="btn.type === 'URL' && btn.url"
                           :href="btn.url"
