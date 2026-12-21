@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"sync/atomic"
 	"testing"
 
 	"github.com/google/uuid"
@@ -1219,4 +1220,47 @@ func TestWorker_HandleRecipientJob_NullHeaderParamAndUnfilledURL(t *testing.T) {
 	require.Len(t, buttons, 1)
 	_, hasURL := buttons[0].(map[string]any)["url"]
 	assert.False(t, hasURL)
+}
+
+// A job can be delivered more than once (a pending message reclaimed after a
+// worker crash, or the whole stream replayed when the consumer group is
+// recreated). The recipient must only be messaged the first time.
+func TestWorker_HandleRecipientJob_SkipsAlreadyProcessedRecipient(t *testing.T) {
+	w := testWorker(t)
+	org, account, template, campaign, recipient := createTestCampaignData(t, w)
+
+	var sends atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
+		sends.Add(1)
+		rw.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(rw).Encode(map[string]any{
+			"messages": []map[string]any{{"id": "wamid.once"}},
+		})
+	}))
+	defer server.Close()
+
+	require.NoError(t, w.DB.Model(account).Update("api_version", "v21.0").Error)
+	w.WhatsApp = whatsapp.NewWithBaseURL(w.Log, server.URL)
+
+	job := &queue.RecipientJob{
+		CampaignID:     campaign.ID,
+		RecipientID:    recipient.ID,
+		OrganizationID: org.ID,
+		PhoneNumber:    recipient.PhoneNumber,
+		RecipientName:  recipient.RecipientName,
+		TemplateParams: recipient.TemplateParams,
+	}
+
+	require.NoError(t, w.HandleRecipientJob(context.Background(), job))
+	require.NoError(t, w.HandleRecipientJob(context.Background(), job))
+
+	assert.Equal(t, int32(1), sends.Load(), "a redelivered job must not send again")
+
+	var updatedCampaign models.BulkMessageCampaign
+	require.NoError(t, w.DB.First(&updatedCampaign, campaign.ID).Error)
+	assert.Equal(t, 1, updatedCampaign.SentCount)
+
+	var messageCount int64
+	require.NoError(t, w.DB.Model(&models.Message{}).Where("template_name = ?", template.Name).Count(&messageCount).Error)
+	assert.Equal(t, int64(1), messageCount)
 }
