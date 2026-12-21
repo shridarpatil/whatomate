@@ -56,7 +56,7 @@ type MessageResponse struct {
 	MediaMimeType    string               `json:"media_mime_type,omitempty"`
 	MediaFilename    string               `json:"media_filename,omitempty"`
 	InteractiveData  models.JSONB         `json:"interactive_data,omitempty"`
-	FlowResponse     models.JSONB         `json:"flow_response,omitempty"`
+	FlowResponse     models.ExactJSONB    `json:"flow_response,omitempty"`
 	Status           models.MessageStatus `json:"status"`
 	WAMID            string               `json:"wamid"`
 	Error            string               `json:"error_message"`
@@ -1643,11 +1643,11 @@ func (a *App) buildContactResponse(contact *models.Contact, orgID uuid.UUID) Con
 // is shaped like a phone number masked, for organizations that mask phone
 // numbers. Contacts can type phone numbers into Flow fields, so they are
 // masked like profile names. Outgoing webhooks keep the original answers.
-func maskFlowResponse(response models.JSONB, mask bool) models.JSONB {
+func maskFlowResponse(response models.ExactJSONB, mask bool) models.ExactJSONB {
 	if !mask || response == nil {
 		return response
 	}
-	masked := make(models.JSONB, len(response))
+	masked := make(models.ExactJSONB, len(response))
 	for key, value := range response {
 		masked[key] = maskFlowValue(value)
 	}

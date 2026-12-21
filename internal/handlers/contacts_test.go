@@ -778,6 +778,36 @@ func TestApp_GetMessages(t *testing.T) {
 		assert.False(t, resp.Data.HasMore)
 	})
 
+	t.Run("flow answers keep large numbers", func(t *testing.T) {
+		t.Parallel()
+		app := newTestApp(t)
+		org := testutil.CreateTestOrganization(t, app.DB)
+		adminRole := testutil.CreateAdminRole(t, app.DB, org.ID)
+		user := testutil.CreateTestUser(t, app.DB, org.ID, testutil.WithRoleID(&adminRole.ID))
+		account := testutil.CreateTestWhatsAppAccount(t, app.DB, org.ID)
+		contact := testutil.CreateTestContactWith(t, app.DB, org.ID, testutil.WithContactAccount(account.Name))
+
+		msg := &models.Message{
+			OrganizationID:  org.ID,
+			WhatsAppAccount: account.Name,
+			ContactID:       contact.ID,
+			Direction:       models.DirectionIncoming,
+			MessageType:     "nfm_reply",
+			Content:         "Sent",
+			Status:          models.MessageStatusDelivered,
+			FlowResponse:    models.ExactJSONB{"order_id": json.Number("12345678901234567890")},
+		}
+		require.NoError(t, app.DB.Create(msg).Error)
+
+		req := testutil.NewGETRequest(t)
+		testutil.SetAuthContext(req, org.ID, user.ID)
+		testutil.SetPathParam(req, "id", contact.ID.String())
+
+		require.NoError(t, app.GetMessages(req))
+		assert.Equal(t, fasthttp.StatusOK, testutil.GetResponseStatusCode(req))
+		assert.Contains(t, string(testutil.GetResponseBody(req)), `"order_id":12345678901234567890`)
+	})
+
 	t.Run("empty messages", func(t *testing.T) {
 		t.Parallel()
 		app := newTestApp(t)

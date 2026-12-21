@@ -946,6 +946,7 @@ func TestProcessIncomingMessage_FlowSubmissionKeepsAnswers(t *testing.T) {
 	var storedOrderID string
 	require.NoError(t, app.DB.Raw("SELECT flow_response->>'order_id' FROM messages WHERE id = ?", saved.ID).Scan(&storedOrderID).Error)
 	assert.Equal(t, "12345678901234567890", storedOrderID)
+	assert.Equal(t, json.Number("12345678901234567890"), saved.FlowResponse["order_id"], "read back exactly")
 
 	select {
 	case b := <-bodies:
@@ -982,7 +983,7 @@ func TestSaveIncomingMessage_NoFlowResponseForText(t *testing.T) {
 }
 
 func TestMaskFlowResponse(t *testing.T) {
-	response := models.JSONB{
+	response := models.ExactJSONB{
 		"alt_phone": "919812345678",
 		"phones":    []any{"+91 98123 45678", "n/a"},
 		"mobile":    json.Number("919812345678"),
