@@ -1,5 +1,7 @@
 <script setup lang="ts">
-import { ref, computed, watch } from 'vue'
+import { ref, computed, watch, nextTick } from 'vue'
+import { indexAfterMove, moveItem } from '@/lib/reorder'
+import { nextScreenNumber, screenOrderProblems } from '@/lib/flowScreenOrder'
 import { useI18n } from 'vue-i18n'
 import {
   Plus,
@@ -136,7 +138,8 @@ function numberToLetters(num: number): string {
 }
 
 function addScreen() {
-  const screenNum = screens.value.length + 1
+  // The next unused number: after a delete, length + 1 can repeat an id.
+  const screenNum = nextScreenNumber(screens.value.map(s => s.id), n => `SCREEN_${numberToLetters(n)}`)
   screens.value.push({
     id: `SCREEN_${numberToLetters(screenNum)}`,
     title: `Screen ${screenNum}`,
@@ -161,6 +164,68 @@ function removeScreen(index: number) {
 function selectScreen(index: number) {
   selectedScreenIndex.value = index
   selectedComponentIndex.value = null
+}
+
+// Screen order matters. The first screen is the one the flow opens on, and
+// when saving to Meta the backend treats list order as the order customers
+// move through: only the last screen may complete the flow, and each screen
+// gets the fields of the screens before it. Navigate actions point at screen
+// ids, so they still resolve after a move; orderProblems flags the orders
+// Meta would reject or that would pass the wrong fields.
+function moveScreen(from: number, to: number) {
+  if (from === to || to < 0 || to >= screens.value.length) return
+  screens.value = moveItem(screens.value, from, to)
+  selectedScreenIndex.value = indexAfterMove(selectedScreenIndex.value, from, to)
+}
+
+const screenList = ref<HTMLElement | null>(null)
+
+// Moving the focused row makes Vue re-insert its element, which drops focus,
+// so put focus back on the moved screen to allow repeated Alt+Arrow presses.
+async function moveScreenFromKeyboard(from: number, to: number) {
+  if (to < 0 || to >= screens.value.length) return
+  moveScreen(from, to)
+  await nextTick()
+  screenList.value?.querySelectorAll<HTMLButtonElement>('[data-screen-button]')[to]?.focus()
+}
+
+const orderProblems = computed(() => screenOrderProblems(screens.value))
+
+function moveScreenToEnd(index: number) {
+  moveScreen(index, screens.value.length - 1)
+}
+
+const screenDragFrom = ref<number | null>(null)
+const screenDragOver = ref<number | null>(null)
+
+function onScreenDragStart(index: number, e: DragEvent) {
+  screenDragFrom.value = index
+  if (e.dataTransfer) {
+    e.dataTransfer.effectAllowed = 'move'
+    // A custom type, so dropping on a text field does not paste the index.
+    e.dataTransfer.setData('application/x-screen-index', String(index))
+  }
+}
+
+function onScreenDragOver(index: number, e: DragEvent) {
+  if (screenDragFrom.value === null) return
+  e.preventDefault()
+  screenDragOver.value = index
+}
+
+function onScreenDrop(index: number) {
+  if (screenDragFrom.value !== null) moveScreen(screenDragFrom.value, index)
+  onScreenDragEnd()
+}
+
+function onScreenListDragLeave(e: DragEvent) {
+  const to = e.relatedTarget as Node | null
+  if (!to || !screenList.value?.contains(to)) screenDragOver.value = null
+}
+
+function onScreenDragEnd() {
+  screenDragFrom.value = null
+  screenDragOver.value = null
 }
 
 function addComponent(type: string) {
@@ -350,16 +415,32 @@ defineExpose({
           <Plus :size="16" />
         </button>
       </header>
-      <div class="scroll-y flex-1 vstack gap-1">
-        <div v-for="(screen, index) in screens" :key="screen.id" class="hstack gap-1">
+      <div ref="screenList" class="scroll-y flex-1 vstack gap-1" data-screen-list @dragleave="onScreenListDragLeave">
+        <div
+          v-for="(screen, index) in screens"
+          :key="screen.id"
+          class="hstack gap-1"
+          draggable="true"
+          :data-dragging="screenDragFrom === index || undefined"
+          :data-drag-over="(screenDragOver === index && screenDragFrom !== index) || undefined"
+          @dragstart="onScreenDragStart(index, $event)"
+          @dragover="onScreenDragOver(index, $event)"
+          @drop.prevent="onScreenDrop(index)"
+          @dragend="onScreenDragEnd"
+        >
+          <!-- Drag handle outside the button: Firefox does not start a drag from a <button>. -->
+          <span class="text-light" data-drag-handle aria-hidden="true"><GripVertical :size="16" /></span>
           <button
             type="button"
             class="flex-1 truncate"
             :class="{ ghost: selectedScreenIndex !== index }"
             :aria-current="selectedScreenIndex === index ? 'true' : undefined"
+            aria-keyshortcuts="Alt+ArrowUp Alt+ArrowDown"
+            data-screen-button
             @click="selectScreen(index)"
+            @keydown.alt.up.prevent="moveScreenFromKeyboard(index, index - 1)"
+            @keydown.alt.down.prevent="moveScreenFromKeyboard(index, index + 1)"
           >
-            <GripVertical :size="16" />
             {{ screen.title }}
           </button>
           <button
@@ -376,6 +457,31 @@ defineExpose({
         <p v-if="screens.length === 0" class="align-center text-light">
           {{ t('waFlowBuilder.noScreens') }}
         </p>
+      </div>
+      <div
+        v-for="index in orderProblems.completeNotLast"
+        :key="'complete-' + index"
+        role="alert"
+        data-variant="warning"
+        class="vstack gap-2 small"
+        data-screen-order-warning
+      >
+        <span>{{ t('waFlowBuilder.completeScreenNotLast', { screen: screens[index]?.title }) }}</span>
+        <button type="button" class="small outline" @click="moveScreenToEnd(index)">
+          {{ t('waFlowBuilder.moveToEnd') }}
+        </button>
+      </div>
+      <div
+        v-if="orderProblems.completeNotLast.length === 0 && orderProblems.backwardNavigation.length > 0"
+        role="alert"
+        data-variant="warning"
+        class="small"
+        data-screen-order-warning
+      >
+        {{ t('waFlowBuilder.navigatesBackward', {
+          from: screens[orderProblems.backwardNavigation[0]!.from]?.title,
+          to: screens[orderProblems.backwardNavigation[0]!.to]?.title,
+        }) }}
       </div>
     </article>
 

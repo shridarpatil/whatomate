@@ -64,6 +64,10 @@
   /* Dashboard edit layout: drag widgets to move, corner handle to resize. */
   [data-layout-editing] > [draggable] { cursor: grab; }
   [data-layout-editing] > [data-dragging] { opacity: 0.5; }
+
+  /* WhatsApp Flow editor: drag screens to reorder them. */
+  [data-screen-list] > [draggable] { cursor: grab; }
+  [data-screen-list] > [data-dragging] { opacity: 0.5; }
   [data-layout-editing] [data-widget] { position: relative; }
   [data-resize-handle] { position: absolute; inset-inline-end: var(--space-1); inset-block-end: var(--space-1); cursor: nwse-resize; touch-action: none; }
 

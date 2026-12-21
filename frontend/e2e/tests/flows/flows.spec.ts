@@ -1,5 +1,5 @@
 import { test, expect } from '@playwright/test'
-import { loginAsAdmin } from '../../helpers'
+import { ApiHelper, loginAsAdmin } from '../../helpers'
 import { FlowsPage, ChatbotFlowsPage } from '../../pages'
 
 test.describe('WhatsApp Flows Management', () => {
@@ -291,5 +291,127 @@ test.describe('Chatbot Flows UI Elements', () => {
   test('should show empty state when no flows', async ({ page }) => {
     await chatbotFlowsPage.expectPageVisible()
     // Empty state shows when no flows exist
+  })
+})
+
+// #440: the screens list shows drag handles. The first screen is the one the
+// flow opens on, so the order has to be editable and has to be saved.
+test.describe('WhatsApp Flows Screen Order', () => {
+  const screen = (id: string, title: string) => ({
+    id,
+    title,
+    data: {},
+    layout: { type: 'SingleColumnLayout', children: [] },
+  })
+
+  test('screens can be reordered by drag and by keyboard', async ({ page, request }) => {
+    const api = new ApiHelper(request)
+    await api.loginAsAdmin()
+    const suffix = Date.now()
+    const account = await api.createWhatsAppAccount({
+      name: `screen-order-${suffix}`,
+      phone_id: `phone-${suffix}`,
+      business_id: `business-${suffix}`,
+      access_token: 'test-token',
+    })
+    const flowName = `Screen order ${suffix}`
+    const created = await api.post('/api/flows', {
+      whatsapp_account: account.name,
+      name: flowName,
+      category: 'OTHER',
+      screens: [screen('SCREEN_A', 'First'), screen('SCREEN_B', 'Second'), screen('SCREEN_C', 'Third')],
+    })
+    expect(created.ok()).toBeTruthy()
+    const flowId = (await created.json()).data.flow.id
+
+    try {
+      await loginAsAdmin(page)
+      const flowsPage = new FlowsPage(page)
+      await flowsPage.goto()
+      const row = page.locator('main tbody tr').filter({ hasText: flowName })
+      await row.getByRole('button', { name: 'Edit', exact: true }).click()
+      await flowsPage.editDialog.waitFor({ state: 'visible' })
+
+      // The screen buttons, in the order the list shows them.
+      const titles = flowsPage.editDialog.getByRole('button', { name: /^(First|Second|Third)$/ })
+      const screenButton = (name: string) => flowsPage.editDialog.getByRole('button', { name, exact: true })
+      const dragHandle = (name: string) =>
+        flowsPage.editDialog.locator('[data-screen-list] > [draggable]').filter({ hasText: name }).locator('[data-drag-handle]')
+      await expect(titles).toHaveText(['First', 'Second', 'Third'])
+
+      // Drag "Third" by its handle onto "First": it becomes the opening screen.
+      await dragHandle('Third').dragTo(screenButton('First'))
+      await expect(titles).toHaveText(['Third', 'First', 'Second'])
+
+      // Alt+ArrowUp keeps focus on the moved screen, so it can be pressed again.
+      await screenButton('Second').focus()
+      await page.keyboard.press('Alt+ArrowUp')
+      await expect(screenButton('Second')).toBeFocused()
+      await page.keyboard.press('Alt+ArrowUp')
+      await expect(titles).toHaveText(['Second', 'Third', 'First'])
+
+      // Alt+ArrowDown moves it back down one place.
+      await page.keyboard.press('Alt+ArrowDown')
+      await expect(titles).toHaveText(['Third', 'Second', 'First'])
+
+      await flowsPage.editDialog.getByRole('button', { name: /Save Changes/i }).click()
+      await flowsPage.expectDialogHidden()
+
+      const saved = await (await api.get(`/api/flows/${flowId}`)).json()
+      const ids = (saved.data.flow.screens as { id: string }[]).map((s) => s.id)
+      expect(ids).toEqual(['SCREEN_C', 'SCREEN_B', 'SCREEN_A'])
+    } finally {
+      await api.del(`/api/flows/${flowId}`)
+      await api.del(`/api/accounts/${account.id}`)
+    }
+  })
+
+  test('warns when the screen that completes the flow is not last', async ({ page, request }) => {
+    const api = new ApiHelper(request)
+    await api.loginAsAdmin()
+    const suffix = Date.now()
+    const account = await api.createWhatsAppAccount({
+      name: `screen-warn-${suffix}`,
+      phone_id: `phone-w-${suffix}`,
+      business_id: `business-w-${suffix}`,
+      access_token: 'test-token',
+    })
+    const footer = (action: object) => ({ type: 'Footer', label: 'Continue', 'on-click-action': action })
+    const flowName = `Screen warning ${suffix}`
+    const created = await api.post('/api/flows', {
+      whatsapp_account: account.name,
+      name: flowName,
+      category: 'OTHER',
+      screens: [
+        { ...screen('FORM', 'Form'), layout: { type: 'SingleColumnLayout', children: [footer({ name: 'navigate', next: { type: 'screen', name: 'CONFIRM' }, payload: {} })] } },
+        { ...screen('CONFIRM', 'Confirm'), layout: { type: 'SingleColumnLayout', children: [footer({ name: 'complete', payload: {} })] } },
+      ],
+    })
+    expect(created.ok()).toBeTruthy()
+    const flowId = (await created.json()).data.flow.id
+
+    try {
+      await loginAsAdmin(page)
+      const flowsPage = new FlowsPage(page)
+      await flowsPage.goto()
+      await page.locator('main tbody tr').filter({ hasText: flowName }).getByRole('button', { name: 'Edit', exact: true }).click()
+      await flowsPage.editDialog.waitFor({ state: 'visible' })
+
+      const titles = flowsPage.editDialog.getByRole('button', { name: /^(Form|Confirm)$/ })
+      const warning = flowsPage.editDialog.getByRole('alert').filter({ hasText: 'completes the flow' })
+      await expect(warning).toHaveCount(0)
+
+      await flowsPage.editDialog.getByRole('button', { name: 'Confirm', exact: true }).focus()
+      await page.keyboard.press('Alt+ArrowUp')
+      await expect(titles).toHaveText(['Confirm', 'Form'])
+      await expect(warning).toBeVisible()
+
+      await warning.getByRole('button', { name: 'Move to end' }).click()
+      await expect(titles).toHaveText(['Form', 'Confirm'])
+      await expect(warning).toHaveCount(0)
+    } finally {
+      await api.del(`/api/flows/${flowId}`)
+      await api.del(`/api/accounts/${account.id}`)
+    }
   })
 })
