@@ -1680,7 +1680,7 @@ func (a *App) saveIncomingMessage(account *models.WhatsAppAccount, contact *mode
 	// used for chatbot routing, and the message body is just WhatsApp's
 	// generic "Sent" text.
 	if len(flowResponse) > 0 {
-		message.FlowResponse = models.JSONB(flowResponse)
+		message.FlowResponse = models.ExactJSONB(flowResponse)
 	}
 
 	if err := a.DB.Create(&message).Error; err != nil {
