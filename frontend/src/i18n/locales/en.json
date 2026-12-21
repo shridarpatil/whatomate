@@ -438,6 +438,14 @@
     "failedToSend": "Failed to send",
     "unsupportedMessage": "This message type is not supported",
     "missedCall": "Missed call",
+    "voiceNote": {
+      "play": "Play",
+      "pause": "Pause",
+      "seek": "Position",
+      "speed": "Playback speed",
+      "cantPlay": "This voice note can't be played here.",
+      "download": "Download"
+    },
     "photo": "Photo",
     "sticker": "Sticker",
     "message": "Message",
