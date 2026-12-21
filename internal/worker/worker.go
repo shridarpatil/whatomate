@@ -2,6 +2,7 @@ package worker
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -78,6 +79,26 @@ func (w *Worker) HandleRecipientJob(ctx context.Context, job *queue.RecipientJob
 	if campaign.Status == models.CampaignStatusPaused || campaign.Status == models.CampaignStatusCancelled {
 		w.Log.Info("Campaign not active, skipping recipient", "campaign_id", job.CampaignID, "status", campaign.Status, "recipient_id", job.RecipientID)
 		return nil // Not an error, just skip
+	}
+
+	// Jobs are delivered at least once: a pending message can be reclaimed
+	// after a worker crash, and the whole stream is replayed if the consumer
+	// group is recreated. Both enqueue paths (start and retry-failed) leave the
+	// recipient pending, so anything else has already been handled.
+	var current models.BulkMessageRecipient
+	if err := w.DB.Select("id", "status").
+		Where("id = ? AND campaign_id = ?", job.RecipientID, job.CampaignID).
+		First(&current).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			w.Log.Info("Recipient no longer exists, skipping", "campaign_id", job.CampaignID, "recipient_id", job.RecipientID)
+			return nil
+		}
+		w.Log.Error("Failed to load recipient", "error", err, "recipient_id", job.RecipientID)
+		return fmt.Errorf("failed to load recipient: %w", err)
+	}
+	if current.Status != models.MessageStatusPending {
+		w.Log.Info("Recipient already processed, skipping", "campaign_id", job.CampaignID, "recipient_id", job.RecipientID, "status", current.Status)
+		return nil
 	}
 
 	// Get WhatsApp account
