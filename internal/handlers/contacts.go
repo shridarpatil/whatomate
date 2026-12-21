@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -1639,9 +1640,9 @@ func (a *App) buildContactResponse(contact *models.Contact, orgID uuid.UUID) Con
 }
 
 // maskFlowResponse returns a copy of a Flow submission with every answer that
-// looks like a phone number masked, for organizations that mask phone numbers.
-// Contacts can type phone numbers into Flow fields, so they are masked like
-// profile names. Outgoing webhooks keep the original answers.
+// is shaped like a phone number masked, for organizations that mask phone
+// numbers. Contacts can type phone numbers into Flow fields, so they are
+// masked like profile names. Outgoing webhooks keep the original answers.
 func maskFlowResponse(response models.JSONB, mask bool) models.JSONB {
 	if !mask || response == nil {
 		return response
@@ -1656,7 +1657,10 @@ func maskFlowResponse(response models.JSONB, mask bool) models.JSONB {
 func maskFlowValue(value any) any {
 	switch v := value.(type) {
 	case string:
-		return utils.MaskIfPhoneNumber(v)
+		if isPhoneShapedAnswer(v) {
+			return utils.MaskPhoneNumber(v)
+		}
+		return v
 	case json.Number:
 		return maskNumberIfPhone(value, v.String())
 	case float64:
@@ -1678,11 +1682,54 @@ func maskFlowValue(value any) any {
 	}
 }
 
-// maskNumberIfPhone masks a numeric answer only when it looks like a phone
+// maskNumberIfPhone masks a numeric answer only when it is shaped like a phone
 // number, keeping other numbers (counts, amounts) as numbers.
 func maskNumberIfPhone(value any, text string) any {
-	if utils.LooksLikePhoneNumber(text) {
+	if isPhoneShapedAnswer(text) {
 		return utils.MaskPhoneNumber(text)
 	}
 	return value
+}
+
+// phoneShapedAnswer matches an optional "+" or "(+" followed by digits and
+// the separators people type in phone numbers: spaces, dashes, dots, slashes
+// and brackets.
+var phoneShapedAnswer = regexp.MustCompile(`^[+(]*[0-9][0-9 ()./\x{00A0}-]*$`)
+
+// answerDateLayouts are the date formats that phoneShapedAnswer also matches.
+// The DatePicker and CalendarPicker components send "2006-01-02".
+var answerDateLayouts = func() []string {
+	var layouts []string
+	for _, sep := range []string{"-", "/", "."} {
+		layouts = append(layouts,
+			"2006"+sep+"01"+sep+"02",
+			"02"+sep+"01"+sep+"2006",
+			"01"+sep+"02"+sep+"2006")
+	}
+	return layouts
+}()
+
+// isPhoneShapedAnswer reports whether a Flow answer is shaped like a phone
+// number: an optional "+", then 7 to 15 digits with spaces, dashes, dots,
+// slashes or brackets. Dates such as "2026-12-21" have the same shape and are
+// left alone. A bare 13-digit number is still masked: a millisecond timestamp
+// (sent by DatePicker before Flow JSON 5.0) cannot be told apart from a
+// 13-digit phone number.
+func isPhoneShapedAnswer(s string) bool {
+	s = strings.TrimSpace(s)
+	if !phoneShapedAnswer.MatchString(s) {
+		return false
+	}
+	for _, layout := range answerDateLayouts {
+		if _, err := time.Parse(layout, s); err == nil {
+			return false
+		}
+	}
+	digits := 0
+	for _, c := range s {
+		if c >= '0' && c <= '9' {
+			digits++
+		}
+	}
+	return digits >= 7 && digits <= 15
 }

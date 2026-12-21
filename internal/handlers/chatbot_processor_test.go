@@ -989,9 +989,29 @@ func TestMaskFlowResponse(t *testing.T) {
 		"name":      "Asha Rao",
 		"guests":    json.Number("4"),
 		"opt_in":    true,
+		"landline":  "(022) 2345 6789",
+		"dotted":    "555.123.4567",
+		"intl":      "(+44) 7911 123456",
+		"visit":     "2026-12-21",
+		"other":     []any{"21.12.2026", "2026/12/21"},
+		"stay":      map[string]any{"start-date": "2026-12-21", "end-date": "2026-12-24"},
+		"born":      "21-12-1990",
+		"picked_at": "1766275200000",
+		"order_ref": "ORD-2026-0012345",
 	}
 
 	masked := maskFlowResponse(response, true)
+	assert.Equal(t, "***********6789", masked["landline"])
+	assert.Equal(t, "********4567", masked["dotted"])
+	assert.Equal(t, "*************3456", masked["intl"])
+	assert.Equal(t, "2026-12-21", masked["visit"], "DatePicker dates are not masked")
+	assert.Equal(t, []any{"21.12.2026", "2026/12/21"}, masked["other"])
+	assert.Equal(t, map[string]any{"start-date": "2026-12-21", "end-date": "2026-12-24"}, masked["stay"],
+		"CalendarPicker ranges are not masked")
+	assert.Equal(t, "21-12-1990", masked["born"])
+	assert.Equal(t, "*********0000", masked["picked_at"],
+		"a bare 13-digit number may be a phone number, so it stays masked")
+	assert.Equal(t, "ORD-2026-0012345", masked["order_ref"], "only phone-shaped answers are masked")
 	assert.Equal(t, "********5678", masked["alt_phone"])
 	assert.Equal(t, []any{"***********5678", "n/a"}, masked["phones"])
 	assert.Equal(t, "********5678", masked["mobile"])
