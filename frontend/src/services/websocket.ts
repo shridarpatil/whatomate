@@ -309,6 +309,7 @@ class WebSocketService {
         media_mime_type: payload.media_mime_type,
         media_filename: payload.media_filename,
         interactive_data: payload.interactive_data,
+        flow_response: payload.flow_response,
         status: payload.status,
         wamid: payload.wamid,
         error_message: payload.error_message,

@@ -311,6 +311,9 @@ func (a *App) UpdateOrganizationSettings(r *fastglue.Request) error {
 	if a.CallManager != nil {
 		a.CallManager.InvalidateOrgCallingSettingsCache(orgID)
 	}
+	if req.MaskPhoneNumbers != nil {
+		a.InvalidateMaskPhoneNumbersCache(orgID)
+	}
 
 	// Emit per-tab audit entries. LogAudit is a no-op when there are zero changes.
 	userName := audit.GetUserName(a.DB, userID)
@@ -394,19 +397,10 @@ func (a *App) MaskContactFields(orgID any, profileName, phoneNumber string) (str
 	return profileName, phoneNumber
 }
 
-// ShouldMaskPhoneNumbers checks if phone masking is enabled for the organization
+// ShouldMaskPhoneNumbers checks if phone masking is enabled for the organization.
+// The setting is cached per organization and invalidated when it is updated.
 func (a *App) ShouldMaskPhoneNumbers(orgID any) bool {
-	var org models.Organization
-	if err := a.DB.Where("id = ?", orgID).First(&org).Error; err != nil {
-		return false
-	}
-
-	if org.Settings != nil {
-		if v, ok := org.Settings["mask_phone_numbers"].(bool); ok {
-			return v
-		}
-	}
-	return false
+	return a.getMaskPhoneNumbersCached(orgID)
 }
 
 // OrganizationResponse represents an organization in API responses
