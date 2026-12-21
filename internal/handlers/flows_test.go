@@ -2,11 +2,14 @@ package handlers_test
 
 import (
 	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"testing"
 
 	"github.com/google/uuid"
 	"github.com/shridarpatil/whatomate/internal/handlers"
 	"github.com/shridarpatil/whatomate/internal/models"
+	"github.com/shridarpatil/whatomate/pkg/whatsapp"
 	"github.com/shridarpatil/whatomate/test/testutil"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -761,4 +764,42 @@ func TestApp_Flows_Permissions(t *testing.T) {
 		require.NoError(t, app.PublishFlow(req))
 		assert.Equal(t, fasthttp.StatusForbidden, testutil.GetResponseStatusCode(req))
 	})
+}
+
+// --- Meta calls use the app's WhatsApp client ---
+
+// Flow handlers must use the app's client (built from whatsapp.base_url),
+// not a fresh client that always points at graph.facebook.com.
+func TestApp_DeprecateFlow_UsesAppWhatsAppClient(t *testing.T) {
+	t.Parallel()
+
+	var gotPath string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotPath = r.URL.Path
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{"success": true})
+	}))
+	defer server.Close()
+
+	app := newTestApp(t, withWhatsApp(whatsapp.NewWithBaseURL(testutil.NopLogger(), server.URL)))
+	org := testutil.CreateTestOrganization(t, app.DB)
+	user := createAdminUser(t, app, org.ID)
+	account := testutil.CreateTestWhatsAppAccount(t, app.DB, org.ID)
+	flow := createTestFlow(t, app, org.ID, account.Name, "Published Flow")
+	require.NoError(t, app.DB.Model(flow).Updates(map[string]any{
+		"status":       "PUBLISHED",
+		"meta_flow_id": "meta-flow-123",
+	}).Error)
+
+	req := testutil.NewJSONRequest(t, map[string]any{})
+	testutil.SetAuthContext(req, org.ID, user.ID)
+	testutil.SetPathParam(req, "id", flow.ID.String())
+
+	require.NoError(t, app.DeprecateFlow(req))
+	assert.Equal(t, fasthttp.StatusOK, testutil.GetResponseStatusCode(req))
+	assert.Equal(t, "/"+account.APIVersion+"/meta-flow-123/deprecate", gotPath)
+
+	var updated models.WhatsAppFlow
+	require.NoError(t, app.DB.First(&updated, flow.ID).Error)
+	assert.Equal(t, "DEPRECATED", updated.Status)
 }
