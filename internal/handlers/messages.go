@@ -469,7 +469,8 @@ func (a *App) broadcastNewMessage(orgID uuid.UUID, msg *models.Message, contact 
 		assignedUserIDStr = contact.AssignedUserID.String()
 	}
 	profileName := contact.ProfileName
-	if a.ShouldMaskPhoneNumbers(orgID) {
+	shouldMask := a.ShouldMaskPhoneNumbers(orgID)
+	if shouldMask {
 		profileName = utils.MaskIfPhoneNumber(profileName)
 	}
 
@@ -495,6 +496,9 @@ func (a *App) broadcastNewMessage(orgID uuid.UUID, msg *models.Message, contact 
 	// Add interactive data
 	if msg.InteractiveData != nil {
 		payload["interactive_data"] = msg.InteractiveData
+	}
+	if msg.FlowResponse != nil {
+		payload["flow_response"] = maskFlowResponse(msg.FlowResponse, shouldMask)
 	}
 
 	// Add reply context

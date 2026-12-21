@@ -140,6 +140,33 @@ func TestApp_UpdateOrganizationSettings_Success(t *testing.T) {
 	assert.Equal(t, "MM/DD/YYYY", updatedOrg.Settings["date_format"])
 }
 
+// mask_phone_numbers is read on every message list and broadcast, so it is
+// cached; updating it through the settings API clears the cached value.
+func TestApp_ShouldMaskPhoneNumbers_CachedUntilUpdated(t *testing.T) {
+	t.Parallel()
+
+	app := newTestApp(t)
+	org := testutil.CreateTestOrganization(t, app.DB)
+	user := settingsWriter(t, app, org.ID, "mask-cache")
+
+	assert.False(t, app.ShouldMaskPhoneNumbers(org.ID))
+
+	require.NoError(t, app.DB.Model(&models.Organization{}).Where("id = ?", org.ID).
+		Update("settings", models.JSONB{"mask_phone_numbers": true}).Error)
+	assert.False(t, app.ShouldMaskPhoneNumbers(org.ID), "a write that skips the settings API is not seen while cached")
+
+	req := testutil.NewJSONRequest(t, map[string]any{"mask_phone_numbers": true})
+	testutil.SetAuthContext(req, org.ID, user.ID)
+	require.NoError(t, app.UpdateOrganizationSettings(req))
+	require.Equal(t, fasthttp.StatusOK, testutil.GetResponseStatusCode(req))
+	assert.True(t, app.ShouldMaskPhoneNumbers(org.ID), "updating the setting clears the cache")
+
+	req = testutil.NewJSONRequest(t, map[string]any{"mask_phone_numbers": false})
+	testutil.SetAuthContext(req, org.ID, user.ID)
+	require.NoError(t, app.UpdateOrganizationSettings(req))
+	assert.False(t, app.ShouldMaskPhoneNumbers(org.ID))
+}
+
 func TestApp_UpdateOrganizationSettings_PartialUpdate(t *testing.T) {
 	t.Parallel()
 

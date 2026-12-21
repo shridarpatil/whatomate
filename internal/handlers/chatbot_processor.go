@@ -268,6 +268,7 @@ func (a *App) processIncomingMessageFull(phoneNumberID string, msg IncomingTextM
 	buttonID := extracted.ButtonID
 	mediaInfo := extracted.Media
 	flowResponseData := extracted.FlowResponseData
+	flowResponseStored := extracted.FlowResponseStored
 
 	// Save incoming message to messages table (always, even if chatbot is disabled)
 	var replyToWAMID string
@@ -276,7 +277,7 @@ func (a *App) processIncomingMessageFull(phoneNumberID string, msg IncomingTextM
 	}
 	// Store the referral on the contact only once the message carrying it is
 	// saved, so the contact never has a referral that no message or webhook has.
-	if a.saveIncomingMessage(account, contact, msg.ID, messageType, messageText, mediaInfo, replyToWAMID, msg.Referral) {
+	if a.saveIncomingMessage(account, contact, msg.ID, messageType, messageText, mediaInfo, replyToWAMID, flowResponseStored, msg.Referral) {
 		a.storeAdReferral(contact, msg.Referral, messageSentAt(msg))
 	}
 
@@ -1475,6 +1476,9 @@ type ExtractedMessage struct {
 	Media            *MediaInfo
 	ButtonID         string         // used by chatbot routing only
 	FlowResponseData map[string]any // used by chatbot routing only
+	// FlowResponseStored is the same answers decoded with UseNumber, so numbers
+	// beyond float64 precision stay exact in the database and outgoing webhooks.
+	FlowResponseStored map[string]any
 }
 
 // extractMessageContent walks an IncomingTextMessage and returns the derived
@@ -1515,6 +1519,7 @@ func (a *App) extractMessageContent(ctx context.Context, msg IncomingTextMessage
 					a.Log.Error("Failed to parse flow response JSON", "error", err, "response_json", msg.Interactive.NFMReply.ResponseJSON)
 				} else {
 					extracted.FlowResponseData = responseData
+					extracted.FlowResponseStored = decodeExactJSON(msg.Interactive.NFMReply.ResponseJSON)
 					a.Log.Info("Parsed WhatsApp Flow response", "data", extracted.FlowResponseData)
 				}
 			}
@@ -1630,8 +1635,10 @@ type MediaInfo struct {
 }
 
 // saveIncomingMessage saves an incoming message to the messages table. It
-// reports whether the message was saved.
-func (a *App) saveIncomingMessage(account *models.WhatsAppAccount, contact *models.Contact, whatsappMsgID, msgType, content string, mediaInfo *MediaInfo, replyToWAMID string, referral *whatsapp.Referral) bool {
+// reports whether the message was saved. flowResponse is the parsed
+// response_json of a WhatsApp Flow submission (nfm_reply), nil for every
+// other message type.
+func (a *App) saveIncomingMessage(account *models.WhatsAppAccount, contact *models.Contact, whatsappMsgID, msgType, content string, mediaInfo *MediaInfo, replyToWAMID string, flowResponse map[string]any, referral *whatsapp.Referral) bool {
 	now := time.Now()
 
 	message := models.Message{
@@ -1667,6 +1674,13 @@ func (a *App) saveIncomingMessage(account *models.WhatsAppAccount, contact *mode
 		message.MediaURL = mediaInfo.MediaURL
 		message.MediaMimeType = mediaInfo.MediaMimeType
 		message.MediaFilename = mediaInfo.MediaFilename
+	}
+
+	// Keep the answers of a WhatsApp Flow submission. They are otherwise only
+	// used for chatbot routing, and the message body is just WhatsApp's
+	// generic "Sent" text.
+	if len(flowResponse) > 0 {
+		message.FlowResponse = models.JSONB(flowResponse)
 	}
 
 	if err := a.DB.Create(&message).Error; err != nil {
@@ -1720,6 +1734,7 @@ func (a *App) saveIncomingMessage(account *models.WhatsAppAccount, contact *mode
 		ReplyToMessageID: replyToMessageIDString(&message),
 		WhatsAppAccount:  account.Name,
 		Direction:        models.DirectionIncoming,
+		FlowResponse:     message.FlowResponse,
 		Referral:         referral,
 	})
 	return true
@@ -1780,4 +1795,16 @@ func replyToMessageIDString(m *models.Message) string {
 		return ""
 	}
 	return m.ReplyToMessageID.String()
+}
+
+// decodeExactJSON decodes a JSON object keeping numbers as json.Number, so
+// large integers are not rounded through float64. It returns nil on error.
+func decodeExactJSON(raw string) map[string]any {
+	dec := json.NewDecoder(strings.NewReader(raw))
+	dec.UseNumber()
+	var out map[string]any
+	if err := dec.Decode(&out); err != nil {
+		return nil
+	}
+	return out
 }
