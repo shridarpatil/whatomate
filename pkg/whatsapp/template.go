@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	neturl "net/url"
 	"strings"
 )
 
@@ -28,7 +29,7 @@ type TemplateSubmission struct {
 }
 
 // SubmitTemplate submits a template to Meta's API (creates new or updates existing)
-func (c *Client) SubmitTemplate(ctx context.Context, account *Account, template *TemplateSubmission) (string, error) {
+func (c *Client) SubmitTemplate(ctx context.Context, account *Account, template *TemplateSubmission) (*TemplateResponse, error) {
 	// If MetaTemplateID is set, this is an update to existing template
 	isUpdate := template.MetaTemplateID != ""
 	var url string
@@ -48,7 +49,7 @@ func (c *Client) SubmitTemplate(ctx context.Context, account *Account, template 
 	} else {
 		components, compErr = c.buildStandardComponents(template)
 		if compErr != nil {
-			return "", compErr
+			return nil, compErr
 		}
 	}
 
@@ -87,22 +88,22 @@ func (c *Client) SubmitTemplate(ctx context.Context, account *Account, template 
 	respBody, err := c.doRequest(ctx, http.MethodPost, url, payload, account.AccessToken)
 	if err != nil {
 		c.Log.Error("Failed to "+action+" template", "error", err, "name", template.Name)
-		return "", err
+		return nil, err
 	}
 
 	// For updates, return existing ID; for creates, parse response for new ID
 	if isUpdate {
 		c.Log.Info("Template updated", "template_id", template.MetaTemplateID, "name", template.Name)
-		return template.MetaTemplateID, nil
+		return &TemplateResponse{ID: template.MetaTemplateID}, nil
 	}
 
 	var result TemplateResponse
 	if err := json.Unmarshal(respBody, &result); err != nil {
-		return "", fmt.Errorf("failed to parse response: %w", err)
+		return nil, fmt.Errorf("failed to parse response: %w", err)
 	}
 
-	c.Log.Info("Template submitted", "template_id", result.ID, "name", template.Name)
-	return result.ID, nil
+	c.Log.Info("Template submitted", "template_id", result.ID, "name", template.Name, "status", result.Status)
+	return &result, nil
 }
 
 // buildAuthComponents builds Meta API components for AUTHENTICATION templates.
@@ -386,23 +387,67 @@ func (c *Client) buildStandardComponents(template *TemplateSubmission) ([]map[st
 	return components, nil
 }
 
-// FetchTemplates fetches all templates from Meta's API
+// maxTemplatePages caps how many pages FetchTemplates reads. At 100 templates
+// a page this is well above the most templates Meta lets one WABA have.
+const maxTemplatePages = 100
+
+// FetchTemplates fetches all templates from Meta's API, following
+// paging.next until the last page.
 func (c *Client) FetchTemplates(ctx context.Context, account *Account) ([]MetaTemplate, error) {
-	url := fmt.Sprintf("%s?fields=id,name,language,category,status,components,quality_score,quality_rating&limit=100", c.buildTemplatesURL(account))
+	firstPage := fmt.Sprintf("%s?fields=id,name,language,category,status,components,quality_score,quality_rating&limit=100", c.buildTemplatesURL(account))
+	url := firstPage
 
-	respBody, err := c.doRequest(ctx, http.MethodGet, url, nil, account.AccessToken)
+	var templates []MetaTemplate
+	for page := 1; url != "" && page <= maxTemplatePages; page++ {
+		respBody, err := c.doRequest(ctx, http.MethodGet, url, nil, account.AccessToken)
+		if err != nil {
+			c.Log.Error("Failed to fetch templates", "error", err, "page", page)
+			return nil, err
+		}
+
+		var result TemplateListResponse
+		if err := json.Unmarshal(respBody, &result); err != nil {
+			return nil, fmt.Errorf("failed to parse response: %w", err)
+		}
+
+		templates = append(templates, result.Data...)
+		url = c.nextTemplatesPage(firstPage, result.Paging)
+	}
+	if url != "" {
+		c.Log.Warn("Stopped fetching templates at the page limit, later templates were not fetched",
+			"pages", maxTemplatePages, "count", len(templates))
+	}
+
+	c.Log.Info("Fetched templates from Meta", "count", len(templates))
+	return templates, nil
+}
+
+// nextTemplatesPage returns the URL of the next page of templates, or "" on
+// the last page. The request carries the account's access token, so
+// paging.next is followed only when it points at the Graph API host this
+// client uses. Otherwise the next page is built from the after cursor.
+func (c *Client) nextTemplatesPage(firstPage string, paging metaPaging) string {
+	if paging.Next == "" {
+		return ""
+	}
+	next, err := neturl.Parse(paging.Next)
+	base, baseErr := neturl.Parse(c.getBaseURL())
+	if err == nil && baseErr == nil && next.Scheme == base.Scheme && next.Host == base.Host {
+		return paging.Next
+	}
+	if paging.Cursors.After == "" {
+		c.Log.Warn("Ignoring templates paging.next on an unexpected host", "next_host", hostOf(paging.Next))
+		return ""
+	}
+	return firstPage + "&after=" + neturl.QueryEscape(paging.Cursors.After)
+}
+
+func hostOf(raw string) string {
+	u, err := neturl.Parse(raw)
 	if err != nil {
-		c.Log.Error("Failed to fetch templates", "error", err)
-		return nil, err
+		return ""
 	}
-
-	var result TemplateListResponse
-	if err := json.Unmarshal(respBody, &result); err != nil {
-		return nil, fmt.Errorf("failed to parse response: %w", err)
-	}
-
-	c.Log.Info("Fetched templates from Meta", "count", len(result.Data))
-	return result.Data, nil
+	return u.Host
 }
 
 // DeleteTemplate deletes a template from Meta's API

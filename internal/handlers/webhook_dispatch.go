@@ -13,6 +13,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/shridarpatil/whatomate/internal/models"
+	"github.com/shridarpatil/whatomate/pkg/whatsapp"
 )
 
 // OutboundWebhookPayload represents the structure sent to external webhook endpoints
@@ -37,6 +38,9 @@ type MessageEventData struct {
 	WhatsAppAccount  string             `json:"whatsapp_account"`
 	Direction        models.Direction   `json:"direction,omitempty"`
 	SentByUserID     string             `json:"sent_by_user_id,omitempty"`
+	// Referral is set on message.incoming when the user sent the message
+	// from a Click-to-WhatsApp ad or post.
+	Referral *whatsapp.Referral `json:"referral,omitempty"`
 }
 
 // ContactEventData represents data for contact events

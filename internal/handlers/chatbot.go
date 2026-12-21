@@ -102,11 +102,17 @@ type AIContextResponse struct {
 	UpdatedAt       string             `json:"updated_at"`
 }
 
-// GetChatbotSettings returns chatbot settings and stats
+// GetChatbotSettings returns chatbot settings and stats.
+// Users with transfers:pickup but not settings.chatbot:read (agents on the
+// transfers screen) only get allow_agent_queue_pickup, which decides whether
+// they see the pick-up button.
 func (a *App) GetChatbotSettings(r *fastglue.Request) error {
-	orgID, err := a.getOrgID(r)
+	orgID, userID, err := a.requireAnyAuth(r,
+		Perm{models.ResourceSettingsChatbot, models.ActionRead},
+		Perm{models.ResourceTransfers, models.ActionPickup},
+	)
 	if err != nil {
-		return r.SendErrorEnvelope(fasthttp.StatusUnauthorized, "Unauthorized", nil, "")
+		return nil
 	}
 
 	// Get or create default settings
@@ -119,7 +125,21 @@ func (a *App) GetChatbotSettings(r *fastglue.Request) error {
 			DefaultResponse:    "Hello! How can I help you today?",
 			SessionTimeoutMins: 30,
 			AI:                 models.AIConfig{Enabled: false},
+			// Match the column defaults so an org that never saved settings
+			// reports the same behaviour the pick-up endpoint enforces.
+			AgentAssignment: models.AgentAssignmentConfig{
+				AllowQueuePickup:  true,
+				AssignToSameAgent: true,
+			},
 		}
+	}
+
+	if !a.HasPermission(userID, models.ResourceSettingsChatbot, models.ActionRead, orgID) {
+		return r.SendEnvelope(map[string]any{
+			"settings": map[string]any{
+				"allow_agent_queue_pickup": settings.AgentAssignment.AllowQueuePickup,
+			},
+		})
 	}
 
 	// Gather stats
@@ -265,9 +285,9 @@ func chatbotAISnapshot(s *models.ChatbotSettings) map[string]any {
 }
 
 func (a *App) UpdateChatbotSettings(r *fastglue.Request) error {
-	orgID, userID, err := a.getOrgAndUserID(r)
+	orgID, userID, err := a.requireAuth(r, models.ResourceSettingsChatbot, models.ActionWrite)
 	if err != nil {
-		return r.SendErrorEnvelope(fasthttp.StatusUnauthorized, "Unauthorized", nil, "")
+		return nil
 	}
 
 	var req struct {
@@ -555,9 +575,9 @@ func (a *App) UpdateChatbotSettings(r *fastglue.Request) error {
 
 // ListKeywordRules lists all keyword rules for the organization
 func (a *App) ListKeywordRules(r *fastglue.Request) error {
-	orgID, err := a.getOrgID(r)
+	orgID, _, err := a.requireAuth(r, models.ResourceChatbotKeywords, models.ActionRead)
 	if err != nil {
-		return r.SendErrorEnvelope(fasthttp.StatusUnauthorized, "Unauthorized", nil, "")
+		return nil
 	}
 
 	pg := parsePagination(r)
@@ -611,9 +631,9 @@ func (a *App) ListKeywordRules(r *fastglue.Request) error {
 
 // CreateKeywordRule creates a new keyword rule
 func (a *App) CreateKeywordRule(r *fastglue.Request) error {
-	orgID, userID, err := a.getOrgAndUserID(r)
+	orgID, userID, err := a.requireAuth(r, models.ResourceChatbotKeywords, models.ActionWrite)
 	if err != nil {
-		return r.SendErrorEnvelope(fasthttp.StatusUnauthorized, "Unauthorized", nil, "")
+		return nil
 	}
 
 	var req struct {
@@ -623,7 +643,7 @@ func (a *App) CreateKeywordRule(r *fastglue.Request) error {
 		ResponseType    models.ResponseType `json:"response_type"`
 		ResponseContent map[string]any      `json:"response_content"`
 		Priority        int                 `json:"priority"`
-		Enabled         bool                `json:"enabled"`
+		Enabled         *bool               `json:"enabled"`
 	}
 
 	if err := json.Unmarshal(r.RequestCtx.PostBody(), &req); err != nil {
@@ -645,6 +665,9 @@ func (a *App) CreateKeywordRule(r *fastglue.Request) error {
 		req.Name = req.Keywords[0]
 	}
 
+	// Omitted "enabled" keeps the model default of true; false is honoured.
+	isEnabled := boolOrTrue(req.Enabled)
+
 	rule := models.KeywordRule{
 		BaseModel:       models.BaseModel{ID: uuid.New()},
 		OrganizationID:  orgID,
@@ -654,15 +677,16 @@ func (a *App) CreateKeywordRule(r *fastglue.Request) error {
 		ResponseType:    req.ResponseType,
 		ResponseContent: models.JSONB(req.ResponseContent),
 		Priority:        req.Priority,
-		IsEnabled:       req.Enabled,
+		IsEnabled:       isEnabled,
 		CreatedByID:     &userID,
 		UpdatedByID:     &userID,
 	}
 
-	if err := a.DB.Create(&rule).Error; err != nil {
+	if err := createWithFlag(a.DB, &rule, "is_enabled", isEnabled); err != nil {
 		a.Log.Error("Failed to create keyword rule", "error", err)
 		return r.SendErrorEnvelope(fasthttp.StatusInternalServerError, "Failed to create keyword rule", nil, "")
 	}
+	rule.IsEnabled = isEnabled
 
 	// Invalidate cache
 	a.InvalidateKeywordRulesCache(orgID)
@@ -677,9 +701,9 @@ func (a *App) CreateKeywordRule(r *fastglue.Request) error {
 
 // GetKeywordRule gets a single keyword rule
 func (a *App) GetKeywordRule(r *fastglue.Request) error {
-	orgID, err := a.getOrgID(r)
+	orgID, _, err := a.requireAuth(r, models.ResourceChatbotKeywords, models.ActionRead)
 	if err != nil {
-		return r.SendErrorEnvelope(fasthttp.StatusUnauthorized, "Unauthorized", nil, "")
+		return nil
 	}
 
 	id, err := parsePathUUID(r, "id", "rule")
@@ -719,9 +743,9 @@ func (a *App) GetKeywordRule(r *fastglue.Request) error {
 
 // UpdateKeywordRule updates a keyword rule
 func (a *App) UpdateKeywordRule(r *fastglue.Request) error {
-	orgID, userID, err := a.getOrgAndUserID(r)
+	orgID, userID, err := a.requireAuth(r, models.ResourceChatbotKeywords, models.ActionWrite)
 	if err != nil {
-		return r.SendErrorEnvelope(fasthttp.StatusUnauthorized, "Unauthorized", nil, "")
+		return nil
 	}
 
 	id, err := parsePathUUID(r, "id", "rule")
@@ -792,9 +816,9 @@ func (a *App) UpdateKeywordRule(r *fastglue.Request) error {
 
 // DeleteKeywordRule deletes a keyword rule
 func (a *App) DeleteKeywordRule(r *fastglue.Request) error {
-	orgID, userID, err := a.getOrgAndUserID(r)
+	orgID, userID, err := a.requireAuth(r, models.ResourceChatbotKeywords, models.ActionDelete)
 	if err != nil {
-		return r.SendErrorEnvelope(fasthttp.StatusUnauthorized, "Unauthorized", nil, "")
+		return nil
 	}
 
 	id, err := parsePathUUID(r, "id", "rule")
@@ -891,7 +915,7 @@ func (a *App) CreateChatbotFlow(r *fastglue.Request) error {
 		CompletionConfig  map[string]any `json:"completion_config"`
 		PanelConfig       map[string]any `json:"panel_config"`
 		Graph             map[string]any `json:"graph"`
-		Enabled           bool           `json:"enabled"`
+		Enabled           *bool          `json:"enabled"`
 	}
 
 	if err := json.Unmarshal(r.RequestCtx.PostBody(), &req); err != nil {
@@ -901,6 +925,10 @@ func (a *App) CreateChatbotFlow(r *fastglue.Request) error {
 	if req.Name == "" {
 		return r.SendErrorEnvelope(fasthttp.StatusBadRequest, "Name is required", nil, "")
 	}
+
+	// Pointer so an omitted "enabled" keeps the model default of true, the
+	// same way UpdateChatbotFlow distinguishes absent from false.
+	isEnabled := boolOrTrue(req.Enabled)
 
 	flow := models.ChatbotFlow{
 		BaseModel:         models.BaseModel{ID: uuid.New()},
@@ -914,15 +942,19 @@ func (a *App) CreateChatbotFlow(r *fastglue.Request) error {
 		CompletionConfig:  models.JSONB(req.CompletionConfig),
 		PanelConfig:       models.JSONB(req.PanelConfig),
 		Graph:             models.JSONB(req.Graph),
-		IsEnabled:         req.Enabled,
+		IsEnabled:         isEnabled,
 		CreatedByID:       &userID,
 		UpdatedByID:       &userID,
 	}
 
-	if err := a.DB.Create(&flow).Error; err != nil {
+	// getChatbotFlowsCached selects on is_enabled, so a flow that is even
+	// briefly enabled can start matching trigger keywords on live messages;
+	// createWithFlag keeps a disabled flow disabled from the insert onwards.
+	if err := createWithFlag(a.DB, &flow, "is_enabled", isEnabled); err != nil {
 		a.Log.Error("Failed to create flow", "error", err)
 		return r.SendErrorEnvelope(fasthttp.StatusInternalServerError, "Failed to create flow", nil, "")
 	}
+	flow.IsEnabled = isEnabled
 
 	// Invalidate cache
 	a.InvalidateChatbotFlowsCache(orgID)
@@ -1096,11 +1128,95 @@ func (a *App) DeleteChatbotFlow(r *fastglue.Request) error {
 	})
 }
 
-// ListAIContexts lists all AI contexts
-func (a *App) ListAIContexts(r *fastglue.Request) error {
-	orgID, err := a.getOrgID(r)
+// DuplicateChatbotFlow creates a copy of an existing chatbot flow.
+//
+// The copy is created DISABLED so it cannot compete with the source flow for
+// the same trigger keywords until the user has reviewed it. This mirrors
+// DuplicateFlow, which creates WhatsApp flow copies in DRAFT status.
+func (a *App) DuplicateChatbotFlow(r *fastglue.Request) error {
+	orgID, userID, err := a.getOrgAndUserID(r)
 	if err != nil {
 		return r.SendErrorEnvelope(fasthttp.StatusUnauthorized, "Unauthorized", nil, "")
+	}
+
+	if !a.HasPermission(userID, models.ResourceFlowsChatbot, models.ActionWrite, orgID) {
+		return r.SendErrorEnvelope(fasthttp.StatusForbidden, "Permission denied", nil, "")
+	}
+
+	id, err := parsePathUUID(r, "id", "flow")
+	if err != nil {
+		return nil
+	}
+
+	src, err := findByIDAndOrg[models.ChatbotFlow](a.DB, r, id, orgID, "Flow")
+	if err != nil {
+		return nil
+	}
+
+	newFlow := models.ChatbotFlow{
+		BaseModel:      models.BaseModel{ID: uuid.New()},
+		OrganizationID: orgID,
+		Name:           src.Name + " (Copy)",
+		// Disabled on purpose: an enabled copy would share the source's
+		// trigger keywords and make keyword routing ambiguous.
+		IsEnabled:          false,
+		WhatsAppAccount:    src.WhatsAppAccount,
+		Description:        src.Description,
+		TriggerKeywords:    src.TriggerKeywords,
+		TriggerButtonID:    src.TriggerButtonID,
+		InitialMessage:     src.InitialMessage,
+		InitialMessageType: src.InitialMessageType,
+		InitialTemplateID:  src.InitialTemplateID,
+		CompletionMessage:  src.CompletionMessage,
+		OnCompleteAction:   src.OnCompleteAction,
+		CompletionConfig:   src.CompletionConfig,
+		TimeoutMessage:     src.TimeoutMessage,
+		CancelKeywords:     src.CancelKeywords,
+		PanelConfig:        src.PanelConfig,
+		Graph:              src.Graph,
+		CreatedByID:        &userID,
+		UpdatedByID:        &userID,
+	}
+
+	tx := a.DB.Begin()
+	if err := tx.Create(&newFlow).Error; err != nil {
+		tx.Rollback()
+		a.Log.Error("Failed to duplicate chatbot flow", "error", err, "source_flow_id", id)
+		return r.SendErrorEnvelope(fasthttp.StatusInternalServerError, "Failed to duplicate flow", nil, "")
+	}
+
+	// IsEnabled is tagged `gorm:"default:true"`, and GORM omits zero-value
+	// fields that carry a default - so the false set above is written as the
+	// column default (true). Force it within the same transaction so the copy
+	// is never briefly visible as an enabled flow.
+	if err := tx.Model(&newFlow).Update("is_enabled", false).Error; err != nil {
+		tx.Rollback()
+		a.Log.Error("Failed to disable duplicated flow", "error", err, "new_flow_id", newFlow.ID)
+		return r.SendErrorEnvelope(fasthttp.StatusInternalServerError, "Failed to duplicate flow", nil, "")
+	}
+
+	tx.Commit()
+	newFlow.IsEnabled = false
+
+	// Invalidate cache
+	a.InvalidateChatbotFlowsCache(orgID)
+
+	a.logAudit(orgID, userID,
+		"chatbot_flow", newFlow.ID, models.AuditActionCreated, nil, &newFlow)
+
+	a.Log.Info("Chatbot flow duplicated", "source_flow_id", id, "new_flow_id", newFlow.ID)
+
+	return r.SendEnvelope(map[string]any{
+		"id":      newFlow.ID.String(),
+		"message": "Flow duplicated successfully",
+	})
+}
+
+// ListAIContexts lists all AI contexts
+func (a *App) ListAIContexts(r *fastglue.Request) error {
+	orgID, _, err := a.requireAuth(r, models.ResourceChatbotAI, models.ActionRead)
+	if err != nil {
+		return nil
 	}
 
 	pg := parsePagination(r)
@@ -1152,9 +1268,9 @@ func (a *App) ListAIContexts(r *fastglue.Request) error {
 
 // CreateAIContext creates a new AI context
 func (a *App) CreateAIContext(r *fastglue.Request) error {
-	orgID, userID, err := a.getOrgAndUserID(r)
+	orgID, userID, err := a.requireAuth(r, models.ResourceChatbotAI, models.ActionWrite)
 	if err != nil {
-		return r.SendErrorEnvelope(fasthttp.StatusUnauthorized, "Unauthorized", nil, "")
+		return nil
 	}
 
 	var req struct {
@@ -1164,7 +1280,7 @@ func (a *App) CreateAIContext(r *fastglue.Request) error {
 		StaticContent   string             `json:"static_content"`
 		ApiConfig       models.JSONB       `json:"api_config"`
 		Priority        int                `json:"priority"`
-		Enabled         bool               `json:"enabled"`
+		Enabled         *bool              `json:"enabled"`
 	}
 
 	if err := json.Unmarshal(r.RequestCtx.PostBody(), &req); err != nil {
@@ -1178,6 +1294,9 @@ func (a *App) CreateAIContext(r *fastglue.Request) error {
 		req.ContextType = models.ContextTypeStatic
 	}
 
+	// Omitted "enabled" keeps the model default of true; false is honoured.
+	isEnabled := boolOrTrue(req.Enabled)
+
 	ctx := models.AIContext{
 		BaseModel:       models.BaseModel{ID: uuid.New()},
 		OrganizationID:  orgID,
@@ -1187,15 +1306,16 @@ func (a *App) CreateAIContext(r *fastglue.Request) error {
 		StaticContent:   req.StaticContent,
 		ApiConfig:       req.ApiConfig,
 		Priority:        req.Priority,
-		IsEnabled:       req.Enabled,
+		IsEnabled:       isEnabled,
 		CreatedByID:     &userID,
 		UpdatedByID:     &userID,
 	}
 
-	if err := a.DB.Create(&ctx).Error; err != nil {
+	if err := createWithFlag(a.DB, &ctx, "is_enabled", isEnabled); err != nil {
 		a.Log.Error("Failed to create AI context", "error", err)
 		return r.SendErrorEnvelope(fasthttp.StatusInternalServerError, "Failed to create AI context", nil, "")
 	}
+	ctx.IsEnabled = isEnabled
 
 	// Invalidate cache
 	a.InvalidateAIContextsCache(orgID)
@@ -1210,9 +1330,9 @@ func (a *App) CreateAIContext(r *fastglue.Request) error {
 
 // GetAIContext gets a single AI context
 func (a *App) GetAIContext(r *fastglue.Request) error {
-	orgID, err := a.getOrgID(r)
+	orgID, _, err := a.requireAuth(r, models.ResourceChatbotAI, models.ActionRead)
 	if err != nil {
-		return r.SendErrorEnvelope(fasthttp.StatusUnauthorized, "Unauthorized", nil, "")
+		return nil
 	}
 
 	id, err := parsePathUUID(r, "id", "context")
@@ -1251,9 +1371,9 @@ func (a *App) GetAIContext(r *fastglue.Request) error {
 
 // UpdateAIContext updates an AI context
 func (a *App) UpdateAIContext(r *fastglue.Request) error {
-	orgID, userID, err := a.getOrgAndUserID(r)
+	orgID, userID, err := a.requireAuth(r, models.ResourceChatbotAI, models.ActionWrite)
 	if err != nil {
-		return r.SendErrorEnvelope(fasthttp.StatusUnauthorized, "Unauthorized", nil, "")
+		return nil
 	}
 
 	id, err := parsePathUUID(r, "id", "context")
@@ -1323,9 +1443,9 @@ func (a *App) UpdateAIContext(r *fastglue.Request) error {
 
 // DeleteAIContext deletes an AI context
 func (a *App) DeleteAIContext(r *fastglue.Request) error {
-	orgID, userID, err := a.getOrgAndUserID(r)
+	orgID, userID, err := a.requireAuth(r, models.ResourceChatbotAI, models.ActionDelete)
 	if err != nil {
-		return r.SendErrorEnvelope(fasthttp.StatusUnauthorized, "Unauthorized", nil, "")
+		return nil
 	}
 
 	id, err := parsePathUUID(r, "id", "context")
@@ -1356,9 +1476,9 @@ func (a *App) DeleteAIContext(r *fastglue.Request) error {
 
 // ListChatbotSessions lists chatbot sessions
 func (a *App) ListChatbotSessions(r *fastglue.Request) error {
-	orgID, err := a.getOrgID(r)
+	orgID, _, err := a.requireAnyAuth(r, Perm{models.ResourceSettingsChatbot, models.ActionRead}, Perm{models.ResourceAnalytics, models.ActionRead})
 	if err != nil {
-		return r.SendErrorEnvelope(fasthttp.StatusUnauthorized, "Unauthorized", nil, "")
+		return nil
 	}
 
 	status := string(r.RequestCtx.QueryArgs().Peek("status"))
@@ -1384,9 +1504,9 @@ func (a *App) ListChatbotSessions(r *fastglue.Request) error {
 
 // GetChatbotSession gets a single chatbot session with messages
 func (a *App) GetChatbotSession(r *fastglue.Request) error {
-	orgID, err := a.getOrgID(r)
+	orgID, _, err := a.requireAnyAuth(r, Perm{models.ResourceSettingsChatbot, models.ActionRead}, Perm{models.ResourceAnalytics, models.ActionRead})
 	if err != nil {
-		return r.SendErrorEnvelope(fasthttp.StatusUnauthorized, "Unauthorized", nil, "")
+		return nil
 	}
 
 	id, err := parsePathUUID(r, "id", "session")

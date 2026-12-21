@@ -27,7 +27,7 @@ type CustomActionRequest struct {
 	Icon         string            `json:"icon"`
 	ActionType   models.ActionType `json:"action_type"` // webhook, url, javascript
 	Config       map[string]any    `json:"config"`
-	IsActive     bool              `json:"is_active"`
+	IsActive     *bool             `json:"is_active"` // pointer: create treats omitted as true, explicit false as false
 	DisplayOrder int               `json:"display_order"`
 }
 
@@ -76,11 +76,12 @@ type redirectToken struct {
 	ExpiresAt time.Time
 }
 
-// ListCustomActions returns all custom actions for the organization
+// ListCustomActions returns all custom actions for the organization. The chat
+// screen lists them to offer them on a conversation.
 func (a *App) ListCustomActions(r *fastglue.Request) error {
-	orgID, err := a.getOrgID(r)
+	orgID, _, err := a.requireAnyAuth(r, Perm{models.ResourceCustomActions, models.ActionRead}, Perm{models.ResourceChat, models.ActionRead})
 	if err != nil {
-		return r.SendErrorEnvelope(fasthttp.StatusUnauthorized, "Unauthorized", nil, "")
+		return nil
 	}
 
 	pg := parsePagination(r)
@@ -114,9 +115,9 @@ func (a *App) ListCustomActions(r *fastglue.Request) error {
 
 // GetCustomAction returns a single custom action by ID
 func (a *App) GetCustomAction(r *fastglue.Request) error {
-	orgID, err := a.getOrgID(r)
+	orgID, _, err := a.requireAuth(r, models.ResourceCustomActions, models.ActionRead)
 	if err != nil {
-		return r.SendErrorEnvelope(fasthttp.StatusUnauthorized, "Unauthorized", nil, "")
+		return nil
 	}
 
 	actionID, err := parsePathUUID(r, "id", "action")
@@ -134,9 +135,9 @@ func (a *App) GetCustomAction(r *fastglue.Request) error {
 
 // CreateCustomAction creates a new custom action
 func (a *App) CreateCustomAction(r *fastglue.Request) error {
-	orgID, err := a.getOrgID(r)
+	orgID, _, err := a.requireAuth(r, models.ResourceCustomActions, models.ActionWrite)
 	if err != nil {
-		return r.SendErrorEnvelope(fasthttp.StatusUnauthorized, "Unauthorized", nil, "")
+		return nil
 	}
 
 	var req CustomActionRequest
@@ -160,20 +161,23 @@ func (a *App) CreateCustomAction(r *fastglue.Request) error {
 		return r.SendErrorEnvelope(fasthttp.StatusBadRequest, err.Error(), nil, "")
 	}
 
+	isActive := boolOrTrue(req.IsActive)
+
 	action := models.CustomAction{
 		OrganizationID: orgID,
 		Name:           req.Name,
 		Icon:           req.Icon,
 		ActionType:     req.ActionType,
 		Config:         models.JSONB(req.Config),
-		IsActive:       req.IsActive,
+		IsActive:       isActive,
 		DisplayOrder:   req.DisplayOrder,
 	}
 
-	if err := a.DB.Create(&action).Error; err != nil {
+	if err := createWithFlag(a.DB, &action, "is_active", isActive); err != nil {
 		a.Log.Error("Failed to create custom action", "error", err)
 		return r.SendErrorEnvelope(fasthttp.StatusInternalServerError, "Failed to create custom action", nil, "")
 	}
+	action.IsActive = isActive
 
 	a.Log.Info("Custom action created", "action_id", action.ID, "name", action.Name, "type", action.ActionType)
 	return r.SendEnvelope(customActionToResponse(action))
@@ -181,9 +185,9 @@ func (a *App) CreateCustomAction(r *fastglue.Request) error {
 
 // UpdateCustomAction updates an existing custom action
 func (a *App) UpdateCustomAction(r *fastglue.Request) error {
-	orgID, err := a.getOrgID(r)
+	orgID, _, err := a.requireAuth(r, models.ResourceCustomActions, models.ActionWrite)
 	if err != nil {
-		return r.SendErrorEnvelope(fasthttp.StatusUnauthorized, "Unauthorized", nil, "")
+		return nil
 	}
 
 	actionID, err := parsePathUUID(r, "id", "action")
@@ -226,7 +230,8 @@ func (a *App) UpdateCustomAction(r *fastglue.Request) error {
 		configJSON, _ := json.Marshal(req.Config)
 		updates["config"] = configJSON
 	}
-	updates["is_active"] = req.IsActive
+	// Unchanged update behaviour: an omitted is_active deactivates the action.
+	updates["is_active"] = req.IsActive != nil && *req.IsActive
 	updates["display_order"] = req.DisplayOrder
 
 	if err := a.DB.Model(action).Updates(updates).Error; err != nil {
@@ -243,9 +248,9 @@ func (a *App) UpdateCustomAction(r *fastglue.Request) error {
 
 // DeleteCustomAction deletes a custom action
 func (a *App) DeleteCustomAction(r *fastglue.Request) error {
-	orgID, err := a.getOrgID(r)
+	orgID, _, err := a.requireAuth(r, models.ResourceCustomActions, models.ActionDelete)
 	if err != nil {
-		return r.SendErrorEnvelope(fasthttp.StatusUnauthorized, "Unauthorized", nil, "")
+		return nil
 	}
 
 	actionID, err := parsePathUUID(r, "id", "action")
@@ -266,11 +271,12 @@ func (a *App) DeleteCustomAction(r *fastglue.Request) error {
 	return r.SendEnvelope(map[string]string{"status": "deleted"})
 }
 
-// ExecuteCustomAction executes a custom action with the given context
+// ExecuteCustomAction executes a custom action with the given context. Run
+// from the chat screen.
 func (a *App) ExecuteCustomAction(r *fastglue.Request) error {
-	orgID, userID, err := a.getOrgAndUserID(r)
+	orgID, userID, err := a.requireAnyAuth(r, Perm{models.ResourceChat, models.ActionWrite}, Perm{models.ResourceCustomActions, models.ActionRead})
 	if err != nil {
-		return r.SendErrorEnvelope(fasthttp.StatusUnauthorized, "Unauthorized", nil, "")
+		return nil
 	}
 
 	actionID, err := parsePathUUID(r, "id", "action")

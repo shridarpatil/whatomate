@@ -562,7 +562,7 @@ func TestSaveIncomingMessage_TextMessage(t *testing.T) {
 	contact := testutil.CreateTestContact(t, app.DB, org.ID)
 
 	waMsgID := "wamid." + uuid.New().String()[:16]
-	app.saveIncomingMessage(account, contact, waMsgID, "text", "Hello from test", nil, "")
+	app.saveIncomingMessage(account, contact, waMsgID, "text", "Hello from test", nil, "", nil)
 
 	// Verify message was saved
 	var msg models.Message
@@ -593,7 +593,7 @@ func TestSaveIncomingMessage_WithMedia(t *testing.T) {
 		MediaMimeType: "image/jpeg",
 		MediaFilename: "photo.jpg",
 	}
-	app.saveIncomingMessage(account, contact, waMsgID, "image", "Look at this", media, "")
+	app.saveIncomingMessage(account, contact, waMsgID, "image", "Look at this", media, "", nil)
 
 	var msg models.Message
 	require.NoError(t, app.DB.Where("whats_app_message_id = ?", waMsgID).First(&msg).Error)
@@ -629,7 +629,7 @@ func TestSaveIncomingMessage_WithReplyContext(t *testing.T) {
 
 	// Save reply message
 	replyWAMID := "wamid.reply_" + uuid.New().String()[:8]
-	app.saveIncomingMessage(account, contact, replyWAMID, "text", "Reply to your message", nil, originalWAMID)
+	app.saveIncomingMessage(account, contact, replyWAMID, "text", "Reply to your message", nil, originalWAMID, nil)
 
 	var replyMsg models.Message
 	require.NoError(t, app.DB.Where("whats_app_message_id = ?", replyWAMID).First(&replyMsg).Error)
@@ -683,7 +683,7 @@ func TestSaveIncomingMessage_WebhookIncludesReplyToMessageID(t *testing.T) {
 	require.NoError(t, app.DB.Create(&originalMsg).Error)
 
 	replyWAMID := "wamid.reply_" + uuid.New().String()[:8]
-	app.saveIncomingMessage(account, contact, replyWAMID, "text", "Reply to your message", nil, originalWAMID)
+	app.saveIncomingMessage(account, contact, replyWAMID, "text", "Reply to your message", nil, originalWAMID, nil)
 	app.WaitForBackgroundTasks()
 
 	require.NotEmpty(t, rawBody, "webhook should have been called")
@@ -729,7 +729,7 @@ func TestSaveIncomingMessage_WebhookOmitsReplyToMessageIDWhenNotReply(t *testing
 	require.NoError(t, app.DB.Create(webhook).Error)
 
 	waMsgID := "wamid." + uuid.New().String()[:16]
-	app.saveIncomingMessage(account, contact, waMsgID, "text", "Not a reply", nil, "")
+	app.saveIncomingMessage(account, contact, waMsgID, "text", "Not a reply", nil, "", nil)
 	app.WaitForBackgroundTasks()
 
 	require.NotEmpty(t, rawBody, "webhook should have been called")
@@ -753,7 +753,7 @@ func TestSaveIncomingMessage_LongContent(t *testing.T) {
 		longContent += "x"
 	}
 	waMsgID := "wamid." + uuid.New().String()[:16]
-	app.saveIncomingMessage(account, contact, waMsgID, "text", longContent, nil, "")
+	app.saveIncomingMessage(account, contact, waMsgID, "text", longContent, nil, "", nil)
 
 	var dbContact models.Contact
 	require.NoError(t, app.DB.First(&dbContact, contact.ID).Error)
@@ -848,3 +848,33 @@ func TestMatchFlowTrigger_Match(t *testing.T) {
 // =============================================================================
 // evaluateExpression (package-level, not on App)
 // =============================================================================
+
+// =============================================================================
+// BSUID persistence
+// =============================================================================
+
+func TestStoreContactBSUID_PersistsColumn(t *testing.T) {
+	app := newProcessorTestApp(t)
+	org, _ := createProcessorTestOrg(t, app)
+	contact := testutil.CreateTestContact(t, app.DB, org.ID)
+
+	app.storeContactBSUID(contact, "IN.bsuid123")
+	assert.Equal(t, "IN.bsuid123", contact.BSUID)
+
+	var reloaded models.Contact
+	require.NoError(t, app.DB.First(&reloaded, "id = ?", contact.ID).Error)
+	assert.Equal(t, "IN.bsuid123", reloaded.BSUID)
+}
+
+func TestProcessMarketingPreference_ByBSUID(t *testing.T) {
+	app := newProcessorTestApp(t)
+	org, account := createProcessorTestOrg(t, app)
+	contact := testutil.CreateTestContact(t, app.DB, org.ID)
+	require.NoError(t, app.DB.Model(contact).Update("bs_uid", "IN.bsuid456").Error)
+
+	app.processMarketingPreference(account.PhoneID, "", "IN.bsuid456", "stop")
+
+	var reloaded models.Contact
+	require.NoError(t, app.DB.First(&reloaded, "id = ?", contact.ID).Error)
+	assert.True(t, reloaded.MarketingOptOut)
+}

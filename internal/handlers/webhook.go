@@ -92,6 +92,7 @@ type WebhookPayload struct {
 	Object string `json:"object"`
 	Entry  []struct {
 		ID      string `json:"id"`
+		Time    int64  `json:"time"` // Unix seconds, when Meta sent the webhook
 		Changes []struct {
 			Value struct {
 				MessagingProduct string `json:"messaging_product"`
@@ -204,7 +205,7 @@ func (a *App) WebhookHandler(r *fastglue.Request) error {
 					"template_language", change.Value.MessageTemplateLanguage,
 					"waba_id", entry.ID,
 				)
-				go a.processTemplateStatusUpdate(entry.ID, change.Value.Event, change.Value.MessageTemplateName, change.Value.MessageTemplateLanguage, change.Value.Reason)
+				go a.processTemplateStatusUpdate(entry.ID, change.Value.Event, change.Value.MessageTemplateName, change.Value.MessageTemplateLanguage, change.Value.Reason, entry.Time)
 				continue
 			}
 
@@ -498,16 +499,48 @@ func (a *App) updateMessageStatus(whatsappMsgID, statusValue string, errors []We
 	}
 }
 
-// processTemplateStatusUpdate updates template status when Meta sends a status update webhook
-func (a *App) processTemplateStatusUpdate(wabaID, event, templateName, templateLanguage, reason string) {
+// templateStatusForEvent returns the template status that a
+// message_template_status_update event leaves, and false when the event
+// doesn't change the status.
+//
+// Most events are the new status itself. REINSTATED means the template can
+// be sent again, so it is APPROVED. FLAGGED (negative feedback, still
+// sendable) and LOCKED (can't be edited) are not statuses: Meta's templates
+// API never returns them. UNARCHIVED restores the template's previous
+// status, which the webhook doesn't carry, so it takes a sync.
+func templateStatusForEvent(event string) (string, bool) {
+	switch event {
+	case "REINSTATED":
+		return string(models.TemplateStatusApproved), true
+	case "APPROVED", "REJECTED", "PENDING", "PAUSED", "DISABLED", "IN_APPEAL",
+		"ARCHIVED", "DELETED", "PENDING_DELETION", "LIMIT_EXCEEDED":
+		return event, true
+	default:
+		return "", false
+	}
+}
+
+// processTemplateStatusUpdate updates template status when Meta sends a
+// status update webhook. eventTime is the webhook's entry.time in Unix
+// seconds, or 0 if it is missing.
+func (a *App) processTemplateStatusUpdate(wabaID, event, templateName, templateLanguage, reason string, eventTime int64) {
 	if templateName == "" {
 		a.Log.Warn("Template status update missing template name")
 		return
 	}
 
 	// Keep status uppercase to match existing template status format
-	// Events: APPROVED, REJECTED, PENDING, DISABLED, PENDING_DELETION, DELETED, REINSTATED, FLAGGED
-	status := strings.ToUpper(event)
+	event = strings.ToUpper(event)
+	status, ok := templateStatusForEvent(event)
+	if !ok {
+		a.Log.Info("Template status event does not change the status",
+			"event", event,
+			"template", templateName,
+			"language", templateLanguage,
+			"reason", reason,
+		)
+		return
+	}
 
 	// Find WhatsApp accounts that use this WABA ID (business_id field)
 	var accounts []models.WhatsAppAccount
@@ -521,12 +554,24 @@ func (a *App) processTemplateStatusUpdate(wabaID, event, templateName, templateL
 		return
 	}
 
+	updates := map[string]any{"status": status}
+	var eventAt time.Time
+	if eventTime > 0 {
+		eventAt = time.Unix(eventTime, 0)
+		updates["status_event_at"] = eventAt
+	}
+
 	// Update template for each account that has it
 	for _, account := range accounts {
-		// Find and update the template
-		result := a.DB.Model(&models.Template{}).
-			Where("whats_app_account = ? AND name = ? AND language = ?", account.Name, templateName, templateLanguage).
-			Update("status", status)
+		// Each webhook is handled in its own goroutine and Meta retries
+		// deliveries, so they can arrive out of order. Skip a webhook older
+		// than the one already applied.
+		query := a.DB.Model(&models.Template{}).
+			Where("whats_app_account = ? AND name = ? AND language = ?", account.Name, templateName, templateLanguage)
+		if eventTime > 0 {
+			query = query.Where("status_event_at IS NULL OR status_event_at <= ?", eventAt)
+		}
+		result := query.Updates(updates)
 
 		if result.Error != nil {
 			a.Log.Error("Failed to update template status",
@@ -589,7 +634,7 @@ func (a *App) processMarketingPreference(phoneNumberID, userPhone, bsuid, value 
 			return
 		}
 	} else if bsuid != "" {
-		if err := a.DB.Where("bsuid = ? AND organization_id = ?", bsuid, account.OrganizationID).First(&contact).Error; err != nil {
+		if err := a.DB.Where("bs_uid = ? AND organization_id = ?", bsuid, account.OrganizationID).First(&contact).Error; err != nil {
 			a.Log.Info("Contact not found by BSUID for marketing preference", "bsuid", bsuid)
 			return
 		}
@@ -650,11 +695,7 @@ func (a *App) processMessageEcho(phoneNumberID string, msg IncomingTextMessage) 
 		return
 	}
 
-	// Store BSUID if provided and not already set
-	if msg.FromUserID != "" && contact.BSUID != msg.FromUserID {
-		a.DB.Model(contact).Update("bsuid", msg.FromUserID)
-		contact.BSUID = msg.FromUserID
-	}
+	a.storeContactBSUID(contact, msg.FromUserID)
 
 	// Get message content - handle text and media
 	extracted := a.extractMessageContent(context.Background(), msg, account)

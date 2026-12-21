@@ -222,6 +222,29 @@ func TestGetWebhooksCached_CacheHitSkipsDB(t *testing.T) {
 	assert.Equal(t, "from-cache", got[0].Name, "cache hit must skip the DB read")
 }
 
+func TestGetWebhooksCached_CacheHitKeepsSecret(t *testing.T) {
+	app := cacheTestApp(t)
+	org := testutil.CreateTestOrganization(t, app.DB)
+	require.NoError(t, app.DB.Create(&models.Webhook{
+		BaseModel: models.BaseModel{ID: uuid.New()}, OrganizationID: org.ID,
+		Name: "signed", URL: "https://signed.example.com", Secret: "hmac-secret", IsActive: true,
+	}).Error)
+	app.InvalidateWebhooksCache(org.ID)
+
+	// First call reads the DB and fills the cache.
+	got, err := app.getWebhooksCached(org.ID)
+	require.NoError(t, err)
+	require.Len(t, got, 1)
+	assert.Equal(t, "hmac-secret", got[0].Secret)
+
+	// Second call is served from Redis and must still carry the secret,
+	// otherwise the dispatcher sends the delivery without a signature.
+	got, err = app.getWebhooksCached(org.ID)
+	require.NoError(t, err)
+	require.Len(t, got, 1)
+	assert.Equal(t, "hmac-secret", got[0].Secret, "cache hit must keep the webhook secret")
+}
+
 func TestInvalidateWebhooksCache_DeletesKey(t *testing.T) {
 	app := cacheTestApp(t)
 	orgID := uuid.New()

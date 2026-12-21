@@ -11,6 +11,7 @@ import (
 	"net/url"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/google/uuid"
 	appcrypto "github.com/shridarpatil/whatomate/internal/crypto"
@@ -74,6 +75,7 @@ type SSOProviderRequest struct {
 	AllowAutoCreate bool   `json:"allow_auto_create"`
 	DefaultRole     string `json:"default_role"`
 	AllowedDomains  string `json:"allowed_domains"`
+	DisplayName     string `json:"display_name"`
 	// Custom provider fields
 	AuthURL     string `json:"auth_url"`
 	TokenURL    string `json:"token_url"`
@@ -89,6 +91,7 @@ type SSOProviderResponse struct {
 	AllowAutoCreate bool   `json:"allow_auto_create"`
 	DefaultRole     string `json:"default_role"`
 	AllowedDomains  string `json:"allowed_domains"`
+	DisplayName     string `json:"display_name,omitempty"`
 	AuthURL         string `json:"auth_url,omitempty"`
 	TokenURL        string `json:"token_url,omitempty"`
 	UserInfoURL     string `json:"user_info_url,omitempty"`
@@ -120,17 +123,25 @@ func (a *App) GetPublicSSOProviders(r *fastglue.Request) error {
 			continue
 		}
 		seen[p.Provider] = true
-		name := providerDisplayNames[p.Provider]
-		if name == "" {
-			name = p.Provider
-		}
 		result = append(result, SSOProviderPublic{
 			Provider: p.Provider,
-			Name:     name,
+			Name:     ssoButtonName(&p),
 		})
 	}
 
 	return r.SendEnvelope(result)
+}
+
+// ssoButtonName is the provider's name on the login page: the admin's label,
+// else the built-in name, else the provider key.
+func ssoButtonName(p *models.SSOProvider) string {
+	if p.DisplayName != "" {
+		return p.DisplayName
+	}
+	if name := providerDisplayNames[p.Provider]; name != "" {
+		return name
+	}
+	return p.Provider
 }
 
 // InitSSO initiates OAuth flow for a provider
@@ -242,7 +253,10 @@ func (a *App) CallbackSSO(r *fastglue.Request) error {
 
 	// Build OAuth config and exchange code for token
 	oauthConfig := a.buildOAuthConfig(provider, &ssoConfig, r)
-	token, err := oauthConfig.Exchange(context.Background(), code)
+	// Same guarded client as the user info call, so a provider on a private
+	// network needs its address in server.outbound_allow_cidrs for both.
+	exchangeCtx := context.WithValue(context.Background(), oauth2.HTTPClient, a.HTTPClient)
+	token, err := oauthConfig.Exchange(exchangeCtx, code)
 	if err != nil {
 		a.Log.Error("Failed to exchange OAuth code", "error", err, "provider", provider)
 		a.redirectWithError(r, "Failed to authenticate with provider")
@@ -279,7 +293,7 @@ func (a *App) CallbackSSO(r *fastglue.Request) error {
 		}
 	}
 
-	// Find user by email (across all orgs, like regular login)
+	// Find user by email (emails are unique across orgs); ownership is checked below
 	var user models.User
 	if err := a.DB.Where("email = ?", userInfo.Email).First(&user).Error; err != nil {
 		// User doesn't exist - check if auto-create is enabled
@@ -333,6 +347,19 @@ func (a *App) CallbackSSO(r *fastglue.Request) error {
 
 		a.Log.Info("Created SSO user", "user_id", user.ID, "email", user.Email, "provider", provider)
 	} else {
+		// An org's provider only vouches for that org's own accounts. Without
+		// this, an org admin's provider (a custom one can return any email)
+		// could sign in users of other orgs. Super admins reach every org, so
+		// no single org's provider may sign them in. Being a member of this
+		// org isn't enough either: the account belongs to its home org.
+		if user.OrganizationID != orgID || user.IsSuperAdmin {
+			a.Log.Warn("SSO login refused: user not owned by provider's organization",
+				"provider", provider, "provider_org_id", orgID, "user_id", user.ID,
+				"user_org_id", user.OrganizationID, "is_super_admin", user.IsSuperAdmin)
+			a.redirectWithError(r, "User not found. Contact your administrator.")
+			return nil
+		}
+
 		// User exists - update SSO info if not set
 		if user.SSOProvider == "" {
 			user.SSOProvider = provider
@@ -375,9 +402,9 @@ func (a *App) CallbackSSO(r *fastglue.Request) error {
 
 // GetSSOSettings returns all SSO provider configs for the organization (admin only)
 func (a *App) GetSSOSettings(r *fastglue.Request) error {
-	orgID, err := a.getOrgID(r)
+	orgID, _, err := a.requireAuth(r, models.ResourceSettingsSSO, models.ActionRead)
 	if err != nil {
-		return r.SendErrorEnvelope(fasthttp.StatusUnauthorized, "Unauthorized", nil, "")
+		return nil
 	}
 
 	var providers []models.SSOProvider
@@ -397,6 +424,7 @@ func (a *App) GetSSOSettings(r *fastglue.Request) error {
 			AllowAutoCreate: p.AllowAutoCreate,
 			DefaultRole:     p.DefaultRoleName,
 			AllowedDomains:  p.AllowedDomains,
+			DisplayName:     p.DisplayName,
 			AuthURL:         p.AuthURL,
 			TokenURL:        p.TokenURL,
 			UserInfoURL:     p.UserInfoURL,
@@ -408,9 +436,9 @@ func (a *App) GetSSOSettings(r *fastglue.Request) error {
 
 // UpdateSSOProvider creates or updates an SSO provider config (admin only)
 func (a *App) UpdateSSOProvider(r *fastglue.Request) error {
-	orgID, err := a.getOrgID(r)
+	orgID, _, err := a.requireAuth(r, models.ResourceSettingsSSO, models.ActionWrite)
 	if err != nil {
-		return r.SendErrorEnvelope(fasthttp.StatusUnauthorized, "Unauthorized", nil, "")
+		return nil
 	}
 
 	provider := r.RequestCtx.UserValue("provider").(string)
@@ -431,6 +459,11 @@ func (a *App) UpdateSSOProvider(r *fastglue.Request) error {
 	var req SSOProviderRequest
 	if err := a.decodeRequest(r, &req); err != nil {
 		return nil
+	}
+
+	req.DisplayName = strings.TrimSpace(req.DisplayName)
+	if utf8.RuneCountInString(req.DisplayName) > 100 {
+		return r.SendErrorEnvelope(fasthttp.StatusBadRequest, "display_name must be at most 100 characters", nil, "")
 	}
 
 	// Validate custom provider fields
@@ -469,6 +502,7 @@ func (a *App) UpdateSSOProvider(r *fastglue.Request) error {
 		ssoConfig.DefaultRoleName = "agent"
 	}
 	ssoConfig.AllowedDomains = req.AllowedDomains
+	ssoConfig.DisplayName = req.DisplayName
 	ssoConfig.AuthURL = req.AuthURL
 	ssoConfig.TokenURL = req.TokenURL
 	ssoConfig.UserInfoURL = req.UserInfoURL
@@ -486,6 +520,7 @@ func (a *App) UpdateSSOProvider(r *fastglue.Request) error {
 		AllowAutoCreate: ssoConfig.AllowAutoCreate,
 		DefaultRole:     ssoConfig.DefaultRoleName,
 		AllowedDomains:  ssoConfig.AllowedDomains,
+		DisplayName:     ssoConfig.DisplayName,
 		AuthURL:         ssoConfig.AuthURL,
 		TokenURL:        ssoConfig.TokenURL,
 		UserInfoURL:     ssoConfig.UserInfoURL,
@@ -497,9 +532,9 @@ func (a *App) UpdateSSOProvider(r *fastglue.Request) error {
 // doesn't ignore deleted_at — a soft-deleted row would block re-creating the
 // same provider until the row is purged.
 func (a *App) DeleteSSOProvider(r *fastglue.Request) error {
-	orgID, err := a.getOrgID(r)
+	orgID, _, err := a.requireAuth(r, models.ResourceSettingsSSO, models.ActionWrite)
 	if err != nil {
-		return r.SendErrorEnvelope(fasthttp.StatusUnauthorized, "Unauthorized", nil, "")
+		return nil
 	}
 
 	provider := r.RequestCtx.UserValue("provider").(string)
@@ -517,7 +552,38 @@ func (a *App) DeleteSSOProvider(r *fastglue.Request) error {
 	return r.SendEnvelope(map[string]string{"message": "SSO provider deleted"})
 }
 
+// GetSSOCallbackURL returns the redirect URI the server sends to the provider,
+// so admins register exactly that URL rather than one guessed from the browser.
+func (a *App) GetSSOCallbackURL(r *fastglue.Request) error {
+	if _, _, err := a.requireAuth(r, models.ResourceSettingsSSO, models.ActionRead); err != nil {
+		return nil
+	}
+
+	provider, _ := r.RequestCtx.UserValue("provider").(string)
+	if _, ok := oauthProviders[provider]; !ok && provider != "custom" {
+		return r.SendErrorEnvelope(fasthttp.StatusBadRequest, "Invalid SSO provider", nil, "")
+	}
+
+	return r.SendEnvelope(map[string]string{"callback_url": a.ssoCallbackURL(r, provider)})
+}
+
 // Helper functions
+
+// ssoCallbackURL is the provider's redirect URI. server.public_url wins when
+// set; otherwise it's built from the request's Host, which behind a proxy that
+// rewrites Host is the internal address, not the one users reach.
+func (a *App) ssoCallbackURL(r *fastglue.Request, provider string) string {
+	origin := a.Config.Server.PublicURL
+	if origin == "" {
+		scheme := "https"
+		if !r.RequestCtx.IsTLS() && a.Config.App.Environment == "development" {
+			scheme = "http"
+		}
+		origin = scheme + "://" + string(r.RequestCtx.Host())
+	}
+	basePath := sanitizeRedirectPath(a.Config.Server.BasePath)
+	return fmt.Sprintf("%s%s/api/auth/sso/%s/callback", origin, basePath, provider)
+}
 
 func (a *App) buildOAuthConfig(provider string, ssoConfig *models.SSOProvider, r *fastglue.Request) *oauth2.Config {
 	var endpoint oauth2.Endpoint
@@ -535,14 +601,7 @@ func (a *App) buildOAuthConfig(provider string, ssoConfig *models.SSOProvider, r
 		scopes = providerCfg.Scopes
 	}
 
-	// Build callback URL from request
-	scheme := "https"
-	if !r.RequestCtx.IsTLS() && a.Config.App.Environment == "development" {
-		scheme = "http"
-	}
-	host := string(r.RequestCtx.Host())
-	basePath := sanitizeRedirectPath(a.Config.Server.BasePath)
-	callbackURL := fmt.Sprintf("%s://%s%s/api/auth/sso/%s/callback", scheme, host, basePath, provider)
+	callbackURL := a.ssoCallbackURL(r, provider)
 
 	// Decrypt SSO client secret
 	decryptedSecret, err := appcrypto.Decrypt(ssoConfig.ClientSecret, a.Config.App.EncryptionKey)
@@ -741,4 +800,84 @@ func getString(data map[string]any, key string) string {
 		}
 	}
 	return ""
+}
+
+// SSOPolicy is the organization-wide SSO setting.
+type SSOPolicy struct {
+	// SSORequired blocks password login for everyone except the org's admins
+	// (and super admins), once the org has an enabled SSO provider.
+	SSORequired bool `json:"sso_required"`
+}
+
+// GetSSOPolicy returns the organization's SSO policy.
+func (a *App) GetSSOPolicy(r *fastglue.Request) error {
+	orgID, _, err := a.requireAuth(r, models.ResourceSettingsSSO, models.ActionRead)
+	if err != nil {
+		return nil
+	}
+
+	var org models.Organization
+	if err := a.DB.Select("id", "settings").First(&org, "id = ?", orgID).Error; err != nil {
+		return r.SendErrorEnvelope(fasthttp.StatusNotFound, "Organization not found", nil, "")
+	}
+	return r.SendEnvelope(SSOPolicy{SSORequired: orgSSORequired(&org)})
+}
+
+// UpdateSSOPolicy changes the organization's SSO policy.
+func (a *App) UpdateSSOPolicy(r *fastglue.Request) error {
+	orgID, userID, err := a.requireAuth(r, models.ResourceSettingsSSO, models.ActionWrite)
+	if err != nil {
+		return nil
+	}
+
+	var req SSOPolicy
+	if err := a.decodeRequest(r, &req); err != nil {
+		return nil
+	}
+
+	var org models.Organization
+	if err := a.DB.Select("id", "settings").First(&org, "id = ?", orgID).Error; err != nil {
+		return r.SendErrorEnvelope(fasthttp.StatusNotFound, "Organization not found", nil, "")
+	}
+	if org.Settings == nil {
+		org.Settings = models.JSONB{}
+	}
+	org.Settings["sso_required"] = req.SSORequired
+	if err := a.DB.Model(&org).Update("settings", org.Settings).Error; err != nil {
+		a.Log.Error("Failed to save SSO policy", "error", err)
+		return r.SendErrorEnvelope(fasthttp.StatusInternalServerError, "Failed to save SSO policy", nil, "")
+	}
+
+	a.Log.Info("SSO policy updated", "organization_id", orgID, "user_id", userID, "sso_required", req.SSORequired)
+	return r.SendEnvelope(req)
+}
+
+func orgSSORequired(org *models.Organization) bool {
+	v, _ := org.Settings["sso_required"].(bool)
+	return v
+}
+
+// passwordLoginBlocked reports whether the user's home organization requires
+// SSO for them. Org admins (the system admin role) and super admins are exempt
+// so someone can still get in when the identity provider is down. The policy
+// only applies once the org has an enabled provider; otherwise it would lock
+// everyone out. Lookup errors don't block: password login stays as it was.
+func (a *App) passwordLoginBlocked(user *models.User) bool {
+	if user.IsSuperAdmin || (user.Role != nil && user.Role.IsSystem && user.Role.Name == "admin") {
+		return false
+	}
+	var org models.Organization
+	if err := a.DB.Select("id", "settings").First(&org, "id = ?", user.OrganizationID).Error; err != nil {
+		return false
+	}
+	if !orgSSORequired(&org) {
+		return false
+	}
+	var enabled int64
+	if err := a.DB.Model(&models.SSOProvider{}).
+		Where("organization_id = ? AND is_enabled = ?", user.OrganizationID, true).
+		Count(&enabled).Error; err != nil {
+		return false
+	}
+	return enabled > 0
 }

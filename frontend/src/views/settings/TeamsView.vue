@@ -1,22 +1,17 @@
 <script setup lang="ts">
 import { ref, onMounted, computed, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
-import { ScrollArea } from '@/components/ui/scroll-area'
-import { Button } from '@/components/ui/button'
-import { Badge } from '@/components/ui/badge'
-import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
-import { PageHeader, SearchInput, DataTable, DeleteConfirmDialog, ErrorState, type Column } from '@/components/shared'
+import { PageHeader, SearchInput, DataTable, DeleteConfirmDialog, RowMenu, ErrorState, type Column } from '@/components/shared'
+import { humanize } from '@/lib/status'
 import { useTeamsStore } from '@/stores/teams'
 import { useAuthStore } from '@/stores/auth'
 import { useOrganizationsStore } from '@/stores/organizations'
 import { type Team } from '@/services/api'
-import { toast } from 'vue-sonner'
-import { Plus, Pencil, Trash2, Users, RotateCcw, Scale, Hand } from 'lucide-vue-next'
+import { toast } from '@/lib/toast'
+import { Plus, Trash2, Users } from '@/lib/icons'
 import { getErrorMessage } from '@/lib/api-utils'
-import { formatDate } from '@/lib/utils'
+import { debounce, formatDate } from '@/lib/utils'
 import { ASSIGNMENT_STRATEGIES, getLabelFromValue } from '@/lib/constants'
-import { useDebounceFn } from '@vueuse/core'
 
 const { t } = useI18n()
 
@@ -47,7 +42,7 @@ const canWriteTeams = computed(() => authStore.hasPermission('teams', 'write'))
 const canDeleteTeams = computed(() => authStore.hasPermission('teams', 'delete'))
 const breadcrumbs = computed(() => [{ label: t('nav.settings'), href: '/settings' }, { label: t('nav.teams') }])
 
-const debouncedSearch = useDebounceFn(() => {
+const debouncedSearch = debounce(() => {
   currentPage.value = 1
   fetchTeams()
 }, 300)
@@ -63,8 +58,7 @@ const columns = computed<Column<Team>[]>(() => [
   { key: 'actions', label: t('common.actions'), align: 'right' },
 ])
 
-function getStrategyLabel(strategy: string): string { return getLabelFromValue(ASSIGNMENT_STRATEGIES, strategy) }
-function getStrategyIcon(strategy: string) { return { round_robin: RotateCcw, load_balanced: Scale, manual: Hand }[strategy] || RotateCcw }
+function getStrategyLabel(strategy: string): string { return humanize(getLabelFromValue(ASSIGNMENT_STRATEGIES, strategy)) }
 
 function handlePageChange(page: number) {
   currentPage.value = page
@@ -116,10 +110,10 @@ async function confirmDelete() {
 </script>
 
 <template>
-  <div class="flex flex-col h-full bg-[#0a0a0b] light:bg-gray-50">
-    <PageHeader :title="$t('teams.title')" :icon="Users" icon-gradient="bg-gradient-to-br from-cyan-500 to-blue-600 shadow-cyan-500/20" back-link="/settings" :breadcrumbs="breadcrumbs">
+  <div class="flex flex-col h-full">
+    <PageHeader :title="$t('teams.title')" :description="$t('teams.subtitle')" :icon="Users" :breadcrumbs="breadcrumbs">
       <template #actions>
-        <RouterLink v-if="canWriteTeams" to="/settings/teams/new"><Button variant="outline" size="sm"><Plus class="h-4 w-4 mr-2" />{{ $t('teams.addTeam') }}</Button></RouterLink>
+        <RouterLink v-if="canWriteTeams" to="/settings/teams/new" class="button small"><Plus :size="16" />{{ $t('teams.addTeam') }}</RouterLink>
       </template>
     </PageHeader>
 
@@ -127,62 +121,51 @@ async function confirmDelete() {
       v-if="fetchError && !isLoading"
       :title="$t('teams.fetchErrorTitle')"
       :description="$t('teams.fetchErrorDescription')"
+      :retry-label="$t('common.retry')"
       class="flex-1"
-    >
-      <template #action><Button size="sm" @click="fetchTeams">{{ $t('common.retry') }}</Button></template>
-    </ErrorState>
+      @retry="fetchTeams"
+    />
 
-    <ScrollArea v-else class="flex-1">
-      <div class="p-6">
-        <div>
-          <Card>
-            <CardHeader>
-              <div class="flex items-center justify-between">
-                <div>
-                  <CardTitle>{{ $t('teams.yourTeams') }}</CardTitle>
-                  <CardDescription>{{ $t('teams.yourTeamsDesc') }}</CardDescription>
-                </div>
-                <SearchInput v-model="searchQuery" :placeholder="$t('teams.searchTeams') + '...'" class="w-64" />
-              </div>
-            </CardHeader>
-            <CardContent>
-              <DataTable :items="teams" :columns="columns" :is-loading="isLoading" :empty-icon="Users" :empty-title="searchQuery ? $t('teams.noMatchingTeams') : $t('teams.noTeamsYet')" :empty-description="searchQuery ? $t('teams.noMatchingTeamsDesc') : $t('teams.noTeamsYetDesc')" v-model:sort-key="sortKey" v-model:sort-direction="sortDirection" server-pagination :current-page="currentPage" :total-items="totalItems" :page-size="pageSize" item-name="teams" @page-change="handlePageChange">
-                <template #empty-action>
-                  <RouterLink v-if="canWriteTeams" to="/settings/teams/new"><Button variant="outline" size="sm"><Plus class="h-4 w-4 mr-2" />{{ $t('teams.addTeam') }}</Button></RouterLink>
-                </template>
-                <template #cell-team="{ item: team }">
-                  <RouterLink :to="`/settings/teams/${team.id}`" class="flex items-center gap-3 text-inherit no-underline hover:opacity-80">
-                    <div class="h-9 w-9 rounded-full bg-primary/10 flex items-center justify-center flex-shrink-0"><Users class="h-4 w-4 text-primary" /></div>
-                    <p class="font-medium truncate">{{ team.name }}</p>
-                  </RouterLink>
-                </template>
-                <template #cell-strategy="{ item: team }">
-                  <div class="flex items-center gap-2">
-                    <component :is="getStrategyIcon(team.assignment_strategy)" class="h-4 w-4 text-muted-foreground" />
-                    <span class="text-sm">{{ getStrategyLabel(team.assignment_strategy) }}</span>
-                  </div>
-                </template>
-                <template #cell-members="{ item: team }">
-                  <Badge variant="outline">{{ team.member_count || 0 }}</Badge>
-                </template>
-                <template #cell-status="{ item: team }">
-                  <Badge variant="outline" :class="team.is_active ? 'border-green-600 text-green-600' : ''">{{ team.is_active ? $t('common.active') : $t('common.inactive') }}</Badge>
-                </template>
-                <template #cell-created="{ item: team }">
-                  <span class="text-muted-foreground">{{ formatDate(team.created_at) }}</span>
-                </template>
-                <template #cell-actions="{ item: team }">
-                  <div class="flex items-center justify-end gap-1">
-                    <Tooltip><TooltipTrigger as-child><RouterLink :to="`/settings/teams/${team.id}`"><Button variant="ghost" size="icon" class="h-8 w-8"><Pencil class="h-4 w-4" /></Button></RouterLink></TooltipTrigger><TooltipContent>{{ $t('teams.editTeamTooltip') }}</TooltipContent></Tooltip>
-                    <Tooltip v-if="canDeleteTeams"><TooltipTrigger as-child><Button variant="ghost" size="icon" class="h-8 w-8" @click="openDeleteDialog(team)"><Trash2 class="h-4 w-4 text-destructive" /></Button></TooltipTrigger><TooltipContent>{{ $t('teams.deleteTeamTooltip') }}</TooltipContent></Tooltip>
-                  </div>
-                </template>
-              </DataTable>
-            </CardContent>
-          </Card>
+    <div v-else class="flex-1 scroll-y p-4">
+      <article class="card vstack gap-4">
+        <div data-toolbar>
+          <div></div>
+          <SearchInput v-model="searchQuery" :placeholder="$t('teams.searchTeams')" />
         </div>
-      </div>
-    </ScrollArea>
+        <DataTable :items="teams" :columns="columns" :is-loading="isLoading" :empty-icon="Users" :empty-title="searchQuery ? $t('teams.noMatchingTeams') : $t('teams.noTeamsYet')" :empty-description="searchQuery ? $t('teams.noMatchingTeamsDesc') : $t('teams.noTeamsYetDesc')" v-model:sort-key="sortKey" v-model:sort-direction="sortDirection" server-pagination :current-page="currentPage" :total-items="totalItems" :page-size="pageSize" item-name="teams" @page-change="handlePageChange">
+          <template #empty-action>
+            <RouterLink v-if="canWriteTeams" to="/settings/teams/new" class="button outline small"><Plus :size="16" />{{ $t('teams.addTeam') }}</RouterLink>
+          </template>
+          <template #cell-team="{ item: team }">
+            <RouterLink :to="`/settings/teams/${team.id}`"><strong class="truncate">{{ team.name }}</strong></RouterLink>
+            <small v-if="team.description" class="text-light block truncate">{{ team.description }}</small>
+          </template>
+          <template #cell-strategy="{ item: team }">
+            <span class="badge" data-label>{{ getStrategyLabel(team.assignment_strategy) }}</span>
+          </template>
+          <template #cell-members="{ item: team }">
+            {{ team.member_count || 0 }}
+          </template>
+          <template #cell-status="{ item: team }">
+            <span class="badge" :data-status="team.is_active ? 'success' : 'neutral'">{{ team.is_active ? $t('common.active') : $t('common.inactive') }}</span>
+          </template>
+          <template #cell-created="{ item: team }">
+            <span class="text-light">{{ formatDate(team.created_at) }}</span>
+          </template>
+          <template #cell-actions="{ item: team }">
+            <div class="hstack items-center justify-end gap-1 flex-nowrap">
+              <RouterLink :to="`/settings/teams/${team.id}`" class="button outline small">{{ $t('common.edit') }}</RouterLink>
+              <RowMenu v-if="canDeleteTeams">
+                <button type="button" role="menuitem" class="ghost" data-variant="danger" @click="openDeleteDialog(team)">
+                  <Trash2 :size="14" />
+                  {{ $t('common.delete') }}
+                </button>
+              </RowMenu>
+            </div>
+          </template>
+        </DataTable>
+      </article>
+    </div>
 
     <DeleteConfirmDialog v-model:open="deleteDialogOpen" :title="$t('teams.deleteTeam')" :item-name="teamToDelete?.name" :description="$t('teams.deleteTeamWarning')" :is-submitting="isDeletingTeam" @confirm="confirmDelete" />
   </div>

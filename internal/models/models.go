@@ -130,6 +130,17 @@ func (User) TableName() string {
 	return "users"
 }
 
+// UsersInOrganization scopes users to their current organization memberships.
+func UsersInOrganization(db *gorm.DB, orgID uuid.UUID) *gorm.DB {
+	members := db.Model(&UserOrganization{}).Select("user_id").Where("organization_id = ?", orgID)
+	return db.Model(&User{}).Where("users.id IN (?)", members)
+}
+
+// ActiveUsersInOrganization returns eligible assignment targets, including agents marked away.
+func ActiveUsersInOrganization(db *gorm.DB, orgID uuid.UUID) *gorm.DB {
+	return UsersInOrganization(db, orgID).Where("users.is_active = ?", true)
+}
+
 // UserOrganization represents a many-to-many relationship between users and organizations
 type UserOrganization struct {
 	BaseModel
@@ -237,6 +248,7 @@ type SSOProvider struct {
 	AllowAutoCreate bool      `gorm:"default:false" json:"allow_auto_create"`      // Auto-create new users on SSO login
 	DefaultRoleName string    `gorm:"size:50;default:'agent'" json:"default_role"` // Role name for auto-created users (references CustomRole.Name)
 	AllowedDomains  string    `gorm:"type:text" json:"allowed_domains,omitempty"`  // Comma-separated email domains
+	DisplayName     string    `gorm:"size:100" json:"display_name,omitempty"`      // Login button label; empty uses the provider's default name
 
 	// Custom OIDC provider fields (only used when Provider = "custom")
 	AuthURL     string `gorm:"size:500" json:"auth_url,omitempty"`
@@ -415,21 +427,24 @@ func (Message) TableName() string {
 // Template represents a WhatsApp message template
 type Template struct {
 	BaseModel
-	OrganizationID  uuid.UUID  `gorm:"type:uuid;index;not null" json:"organization_id"`
-	WhatsAppAccount string     `gorm:"size:100;index;not null" json:"whatsapp_account"` // References WhatsAppAccount.Name
-	MetaTemplateID  string     `gorm:"size:100" json:"meta_template_id"`
-	Name            string     `gorm:"size:255;not null" json:"name"`
-	DisplayName     string     `gorm:"size:255" json:"display_name"`
-	Language        string     `gorm:"size:10;not null" json:"language"`
-	Category        string     `gorm:"size:50" json:"category"`                 // MARKETING, UTILITY, AUTHENTICATION
-	Status          string     `gorm:"size:20;default:'PENDING'" json:"status"` // PENDING, APPROVED, REJECTED
-	QualityRating   string     `gorm:"size:50;default:'UNKNOWN'" json:"quality_rating"`
-	HeaderType      string     `gorm:"size:20" json:"header_type"` // TEXT, IMAGE, DOCUMENT, VIDEO
-	HeaderContent   string     `gorm:"type:text" json:"header_content"`
-	BodyContent     string     `gorm:"type:text;not null" json:"body_content"`
-	FooterContent   string     `gorm:"type:text" json:"footer_content"`
-	Buttons         JSONBArray `gorm:"type:jsonb;default:'[]'" json:"buttons"`
-	SampleValues    JSONBArray `gorm:"type:jsonb;default:'[]'" json:"sample_values"`
+	OrganizationID  uuid.UUID `gorm:"type:uuid;index;not null" json:"organization_id"`
+	WhatsAppAccount string    `gorm:"size:100;index;not null" json:"whatsapp_account"` // References WhatsAppAccount.Name
+	MetaTemplateID  string    `gorm:"size:100" json:"meta_template_id"`
+	Name            string    `gorm:"size:255;not null" json:"name"`
+	DisplayName     string    `gorm:"size:255" json:"display_name"`
+	Language        string    `gorm:"size:10;not null" json:"language"`
+	Category        string    `gorm:"size:50" json:"category"`                 // MARKETING, UTILITY, AUTHENTICATION
+	Status          string    `gorm:"size:20;default:'PENDING'" json:"status"` // PENDING, APPROVED, REJECTED
+	QualityRating   string    `gorm:"size:50;default:'UNKNOWN'" json:"quality_rating"`
+	// StatusEventAt is when Meta sent the status webhook last applied to
+	// this template. An older webhook delivered later is ignored.
+	StatusEventAt *time.Time `json:"-"`
+	HeaderType    string     `gorm:"size:20" json:"header_type"` // TEXT, IMAGE, DOCUMENT, VIDEO
+	HeaderContent string     `gorm:"type:text" json:"header_content"`
+	BodyContent   string     `gorm:"type:text;not null" json:"body_content"`
+	FooterContent string     `gorm:"type:text" json:"footer_content"`
+	Buttons       JSONBArray `gorm:"type:jsonb;default:'[]'" json:"buttons"`
+	SampleValues  JSONBArray `gorm:"type:jsonb;default:'[]'" json:"sample_values"`
 
 	// Authentication template fields
 	AddSecurityRecommendation bool `gorm:"default:false" json:"add_security_recommendation"`

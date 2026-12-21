@@ -2,6 +2,7 @@
 package models
 
 import (
+	"sync"
 	"time"
 
 	"github.com/google/uuid"
@@ -14,11 +15,12 @@ const (
 	DefaultPassword = "password123"
 )
 
-// defaultPasswordHash returns a bcrypt hash of the default test password.
-func defaultPasswordHash() string {
-	hash, _ := bcrypt.GenerateFromPassword([]byte(DefaultPassword), bcrypt.DefaultCost)
+// defaultPasswordHash returns a bcrypt hash of the default test password,
+// computed once at MinCost so fixtures stay fast under -race.
+var defaultPasswordHash = sync.OnceValue(func() string {
+	hash, _ := bcrypt.GenerateFromPassword([]byte(DefaultPassword), bcrypt.MinCost)
 	return string(hash)
-}
+})
 
 // OrganizationBuilder provides a fluent interface for creating test organizations.
 type OrganizationBuilder struct {

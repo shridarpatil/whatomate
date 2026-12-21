@@ -3,6 +3,7 @@ package whatsapp
 import (
 	"encoding/json"
 	"fmt"
+	"strings"
 	"time"
 )
 
@@ -63,9 +64,14 @@ func ParseMetaAPIError(statusCode int, respBody []byte) error {
 	return fmt.Errorf("API returned status %d: %s", statusCode, string(respBody))
 }
 
-// TemplateResponse represents response from template submission
+// TemplateResponse represents response from template submission.
+// On create, Meta also returns the template's first status (PENDING, or
+// REJECTED/APPROVED when it decides at once) and the category it assigned.
+// An edit returns neither, so both are empty then.
 type TemplateResponse struct {
-	ID string `json:"id"`
+	ID       string `json:"id"`
+	Status   string `json:"status,omitempty"`
+	Category string `json:"category,omitempty"`
 }
 
 // MetaQualityScore represents quality score information from Meta
@@ -120,7 +126,8 @@ type TemplateExample struct {
 
 // TemplateListResponse represents response from fetching templates
 type TemplateListResponse struct {
-	Data []MetaTemplate `json:"data"`
+	Data   []MetaTemplate `json:"data"`
+	Paging metaPaging     `json:"paging"`
 }
 
 // WebhookPayload represents the incoming webhook from Meta
@@ -177,6 +184,70 @@ type WebhookMessage struct {
 	Audio       *WebhookMedia          `json:"audio,omitempty"`
 	Video       *WebhookMedia          `json:"video,omitempty"`
 	Context     *WebhookMessageContext `json:"context,omitempty"`
+	Referral    *Referral              `json:"referral,omitempty"`
+}
+
+// Referral is set on an incoming message that a user sent from a
+// Click-to-WhatsApp ad or post. Meta sends it only on that message.
+// Every field is optional: CtwaClid is missing for ads shown in WhatsApp
+// Status and for posts, and the media URLs depend on MediaType.
+type Referral struct {
+	SourceURL      string                  `json:"source_url,omitempty"`
+	SourceID       string                  `json:"source_id,omitempty"`   // ad or post ID
+	SourceType     string                  `json:"source_type,omitempty"` // "ad" or "post"
+	Headline       string                  `json:"headline,omitempty"`
+	Body           string                  `json:"body,omitempty"`
+	MediaType      string                  `json:"media_type,omitempty"` // "image" or "video"
+	ImageURL       string                  `json:"image_url,omitempty"`
+	VideoURL       string                  `json:"video_url,omitempty"`
+	ThumbnailURL   string                  `json:"thumbnail_url,omitempty"`
+	CtwaClid       string                  `json:"ctwa_clid,omitempty"` // click ID for the Conversions API
+	WelcomeMessage *ReferralWelcomeMessage `json:"welcome_message,omitempty"`
+	Ref            string                  `json:"ref,omitempty"` // set by welcome message sequences
+}
+
+// UnmarshalJSON decodes a referral field by field and never fails. A
+// referral is extra detail on a message, so a field in a shape we don't
+// expect is dropped instead of failing the whole webhook delivery. NUL
+// characters are removed, because Postgres jsonb can't store them.
+func (r *Referral) UnmarshalJSON(data []byte) error {
+	*r = Referral{}
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(data, &fields); err != nil {
+		return nil
+	}
+	str := func(key string) string {
+		var v string
+		if raw, ok := fields[key]; ok && json.Unmarshal(raw, &v) == nil {
+			return strings.ReplaceAll(v, "\x00", "")
+		}
+		return ""
+	}
+	r.SourceURL = str("source_url")
+	r.SourceID = str("source_id")
+	r.SourceType = str("source_type")
+	r.Headline = str("headline")
+	r.Body = str("body")
+	r.MediaType = str("media_type")
+	r.ImageURL = str("image_url")
+	r.VideoURL = str("video_url")
+	r.ThumbnailURL = str("thumbnail_url")
+	r.CtwaClid = str("ctwa_clid")
+	r.Ref = str("ref")
+	if raw, ok := fields["welcome_message"]; ok {
+		var wm struct {
+			Text string `json:"text"`
+		}
+		if json.Unmarshal(raw, &wm) == nil && wm.Text != "" {
+			r.WelcomeMessage = &ReferralWelcomeMessage{Text: strings.ReplaceAll(wm.Text, "\x00", "")}
+		}
+	}
+	return nil
+}
+
+// ReferralWelcomeMessage is the greeting set on a Click-to-WhatsApp ad.
+type ReferralWelcomeMessage struct {
+	Text string `json:"text,omitempty"`
 }
 
 // WebhookText represents text content in a message

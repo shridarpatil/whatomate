@@ -15,11 +15,12 @@ export class FlowsPage extends BasePage {
     this.heading = page.getByRole('heading', { name: /WhatsApp Flows/i })
     this.createButton = page.getByRole('button', { name: /Create Flow/i }).first()
     this.syncButton = page.getByRole('button', { name: /Sync from Meta/i }).first()
-    this.accountFilter = page.locator('button[role="combobox"]').first()
+    // Native select inside <main> (the app shell aside has its own selects)
+    this.accountFilter = page.locator('main select').first()
     // Distinguish dialogs by their title content
-    this.createDialog = page.locator('[role="dialog"][data-state="open"]').filter({ hasText: 'Create WhatsApp Flow' })
-    this.editDialog = page.locator('[role="dialog"][data-state="open"]').filter({ hasText: 'Edit WhatsApp Flow' })
-    this.alertDialog = page.locator('[role="alertdialog"]')
+    this.createDialog = page.locator('dialog[open]').filter({ hasText: 'Create WhatsApp Flow' })
+    this.editDialog = page.locator('dialog[open]').filter({ hasText: 'Edit WhatsApp Flow' })
+    this.alertDialog = page.getByRole('alertdialog')
   }
 
   async goto() {
@@ -32,40 +33,62 @@ export class FlowsPage extends BasePage {
     await this.createDialog.waitFor({ state: 'visible' })
   }
 
-  // Flow card actions
+  // Flow row actions: "Edit" is the visible main action; the rest live in the
+  // row's "More actions" menu. Menu items are hidden until the menu opens, so the
+  // getters use includeHidden (presence checks); open the menu before clicking.
   getFlowCard(index = 0): Locator {
-    return this.page.locator('.rounded-lg.border').nth(index)
+    return this.page.locator('main tbody tr').nth(index)
   }
 
   getEditButton(card?: Locator): Locator {
-    const container = card || this.page
-    // Use lucide class without svg prefix for broader compatibility
-    return container.locator('button').filter({ has: this.page.locator('.lucide-pencil') }).first()
+    const container = card || this.page.locator('main tbody')
+    return container.getByRole('button', { name: 'Edit', exact: true }).first()
+  }
+
+  getMenuButton(card?: Locator): Locator {
+    const container = card || this.page.locator('main tbody')
+    return container.getByRole('button', { name: 'More actions' }).first()
   }
 
   getDeleteButton(card?: Locator): Locator {
-    const container = card || this.page
-    return container.locator('button').filter({ has: this.page.locator('.lucide-trash-2') }).first()
+    const container = card || this.page.locator('main tbody')
+    return container.getByRole('menuitem', { name: 'Delete', exact: true, includeHidden: true }).first()
   }
 
   getDuplicateButton(card?: Locator): Locator {
-    const container = card || this.page
-    return container.locator('button').filter({ has: this.page.locator('.lucide-copy') }).first()
+    const container = card || this.page.locator('main tbody')
+    return container.getByRole('menuitem', { name: 'Duplicate', includeHidden: true }).first()
   }
 
   getPreviewButton(card?: Locator): Locator {
-    const container = card || this.page
-    return container.getByRole('button', { name: /Preview/i }).first()
+    const container = card || this.page.locator('main tbody')
+    return container.getByRole('menuitem', { name: 'Preview', includeHidden: true }).first()
   }
 
   getSaveToMetaButton(card?: Locator): Locator {
-    const container = card || this.page
-    return container.getByRole('button', { name: /Save to Meta|Update on Meta/i }).first()
+    const container = card || this.page.locator('main tbody')
+    return container.getByRole('menuitem', { name: /Save to Meta|Update on Meta/i, includeHidden: true }).first()
   }
 
   getPublishButton(card?: Locator): Locator {
-    const container = card || this.page
-    return container.getByRole('button', { name: /Publish/i }).first()
+    const container = card || this.page.locator('main tbody')
+    return container.getByRole('menuitem', { name: 'Publish', exact: true, includeHidden: true }).first()
+  }
+
+  /** Open the "More actions" menu of the first row whose item `name` is enabled. */
+  async openRowMenuWith(name: string | RegExp): Promise<Locator | null> {
+    const rows = this.page.locator('main tbody tr')
+    const n = await rows.count()
+    for (let i = 0; i < n; i++) {
+      const row = rows.nth(i)
+      const trigger = this.getMenuButton(row)
+      if (!(await trigger.isVisible())) continue
+      const item = row.getByRole('menuitem', { name, exact: typeof name === 'string', includeHidden: true }).first()
+      if (await item.count() === 0 || !(await item.isEnabled())) continue
+      await trigger.click()
+      return item
+    }
+    return null
   }
 
   // Dialog interactions
@@ -79,23 +102,20 @@ export class FlowsPage extends BasePage {
     return false
   }
 
+  /** Delete is disabled for published flows, so use the first row that allows it. */
   async clickDeleteButton() {
-    const btn = this.getDeleteButton()
-    if (await btn.isVisible()) {
-      await btn.click()
-      await this.alertDialog.waitFor({ state: 'visible' })
-      return true
-    }
-    return false
+    const item = await this.openRowMenuWith('Delete')
+    if (!item) return false
+    await item.click()
+    await this.alertDialog.waitFor({ state: 'visible' })
+    return true
   }
 
   async clickDuplicateButton() {
-    const btn = this.getDuplicateButton()
-    if (await btn.isVisible()) {
-      await btn.click()
-      return true
-    }
-    return false
+    const item = await this.openRowMenuWith('Duplicate')
+    if (!item) return false
+    await item.click()
+    return true
   }
 
   // Alert dialog actions
@@ -111,25 +131,21 @@ export class FlowsPage extends BasePage {
 
   // Form helpers
   async fillFlowName(name: string) {
-    await this.createDialog.locator('input').filter({ hasText: '' }).first().fill(name)
+    await this.createDialog.getByPlaceholder(/Flow name/i).fill(name)
   }
 
+  // Account and category are native selects (account first, then category)
   async selectAccount(accountName: string) {
-    const accountTrigger = this.createDialog.locator('button[role="combobox"]').first()
-    await accountTrigger.click()
-    await this.page.locator('[role="option"]').filter({ hasText: accountName }).click()
+    await this.createDialog.locator('select').first().selectOption({ label: accountName })
   }
 
   async selectCategory(category: string) {
-    const categoryTriggers = this.createDialog.locator('button[role="combobox"]')
-    await categoryTriggers.nth(1).click()
-    await this.page.locator('[role="option"]').filter({ hasText: category }).click()
+    await this.createDialog.locator('select').nth(1).selectOption({ label: category })
   }
 
   // Filter by account
   async filterByAccount(accountName: string) {
-    await this.accountFilter.click()
-    await this.page.locator('[role="option"]').filter({ hasText: accountName }).click()
+    await this.accountFilter.selectOption({ label: accountName })
   }
 
   // Sync flows
@@ -172,19 +188,19 @@ export class FlowsPage extends BasePage {
   }
 
   async hasDeleteButton(): Promise<boolean> {
-    return this.getDeleteButton().isVisible()
+    return (await this.getDeleteButton().count()) > 0
   }
 
   async hasDuplicateButton(): Promise<boolean> {
-    return this.getDuplicateButton().isVisible()
+    return (await this.getDuplicateButton().count()) > 0
   }
 
   async hasPublishButton(): Promise<boolean> {
-    return this.getPublishButton().isVisible()
+    return (await this.getPublishButton().count()) > 0
   }
 
   async hasSaveToMetaButton(): Promise<boolean> {
-    return this.getSaveToMetaButton().isVisible()
+    return (await this.getSaveToMetaButton().count()) > 0
   }
 }
 
@@ -198,8 +214,8 @@ export class ChatbotFlowsPage extends BasePage {
     super(page)
     this.heading = page.getByRole('heading', { name: /Conversation Flows/i }).first()
     this.createButton = page.getByRole('button', { name: /Create Flow/i }).first()
-    this.backButton = page.locator('button').filter({ has: page.locator('.lucide-arrow-left') }).first()
-    this.alertDialog = page.locator('[role="alertdialog"]')
+    this.backButton = page.locator('button').filter({ has: page.locator('[data-icon="arrow-left"]') }).first()
+    this.alertDialog = page.getByRole('alertdialog')
   }
 
   async goto() {
@@ -217,27 +233,28 @@ export class ChatbotFlowsPage extends BasePage {
     await expect(this.page).toHaveURL(/\/chatbot\/flows\/new/)
   }
 
-  // Flow card actions
+  // Flow row actions: "Edit" is the visible main action, Delete lives in the
+  // row's "More actions" menu and the status column holds an enable switch.
   getFlowCard(index = 0): Locator {
-    return this.page.locator('.rounded-lg.border').nth(index)
+    return this.page.locator('main tbody tr').nth(index)
   }
 
   getEditButton(card?: Locator): Locator {
-    const container = card || this.page
-    return container.locator('button').filter({ has: this.page.locator('.lucide-pencil') }).first()
+    const container = card || this.page.locator('main tbody')
+    return container.getByRole('button', { name: 'Edit', exact: true }).first()
   }
 
   getDeleteButton(card?: Locator): Locator {
-    const container = card || this.page
-    return container.locator('button').filter({ has: this.page.locator('.lucide-trash-2') }).first()
+    const container = card || this.page.locator('main tbody')
+    return container.getByRole('menuitem', { name: 'Delete', exact: true, includeHidden: true }).first()
   }
 
   getToggleButton(card?: Locator): Locator {
-    const container = card || this.page
-    return container.getByRole('button', { name: /Enable|Disable/i }).first()
+    const container = card || this.page.locator('main tbody')
+    return container.getByRole('switch').first()
   }
 
-  // Card interactions
+  // Row interactions
   async clickEditButton() {
     const btn = this.getEditButton()
     if (await btn.isVisible()) {
@@ -248,13 +265,13 @@ export class ChatbotFlowsPage extends BasePage {
   }
 
   async clickDeleteButton() {
-    const btn = this.getDeleteButton()
-    if (await btn.isVisible()) {
-      await btn.click()
-      await this.alertDialog.waitFor({ state: 'visible' })
-      return true
-    }
-    return false
+    const row = this.getFlowCard(0)
+    const trigger = row.getByRole('button', { name: 'More actions' })
+    if (!(await trigger.isVisible())) return false
+    await trigger.click()
+    await this.getDeleteButton(row).click()
+    await this.alertDialog.waitFor({ state: 'visible' })
+    return true
   }
 
   async clickToggleButton() {
@@ -305,7 +322,7 @@ export class ChatbotFlowsPage extends BasePage {
   }
 
   async hasDeleteButton(): Promise<boolean> {
-    return this.getDeleteButton().isVisible()
+    return (await this.getDeleteButton().count()) > 0
   }
 
   async hasToggleButton(): Promise<boolean> {
@@ -328,8 +345,8 @@ export class ChatbotFlowBuilderPage extends BasePage {
 
   constructor(page: Page) {
     super(page)
-    // The "Add node:" label uniquely identifies the palette row.
-    this.paletteToolbar = page.locator('div', { hasText: /^Add node:/ }).first()
+    // The palette row is a toolbar labelled by its "Add node" caption.
+    this.paletteToolbar = page.getByRole('toolbar', { name: /Add node/ })
   }
 
   async gotoNew() {
@@ -338,7 +355,7 @@ export class ChatbotFlowBuilderPage extends BasePage {
   }
 
   /** Click a palette button to add a new node (and auto-select it). */
-  async addNode(type: 'Text' | 'Buttons' | 'API' | 'WA Flow' | 'Transfer' | 'Condition' | 'Timing' | 'Go to Flow' | 'End') {
+  async addNode(type: 'Message' | 'Buttons' | 'API call' | 'WhatsApp Flow' | 'Transfer' | 'Condition' | 'Business hours' | 'Go to flow' | 'End') {
     await this.paletteToolbar.getByRole('button', { name: type, exact: true }).click()
   }
 
@@ -379,11 +396,11 @@ export class ChatbotFlowBuilderPage extends BasePage {
 
   /** All per-button config cards inside the right panel. */
   get buttonCards() {
-    return this.page.locator('.p-2.border.rounded-md.space-y-2')
+    return this.page.locator('main [data-button-config]')
   }
 
   /** Delete button on a per-button card. */
   getButtonDeleteButton(index: number) {
-    return this.buttonCards.nth(index).locator('button').filter({ has: this.page.locator('.text-destructive') })
+    return this.buttonCards.nth(index).getByRole('button', { name: 'Delete' })
   }
 }

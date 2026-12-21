@@ -2,6 +2,7 @@ package handlers
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 
@@ -11,6 +12,7 @@ import (
 	"github.com/shridarpatil/whatomate/pkg/whatsapp"
 	"github.com/valyala/fasthttp"
 	"github.com/zerodha/fastglue"
+	"gorm.io/gorm"
 )
 
 // TemplateRequest represents the request body for creating/updating a template
@@ -57,11 +59,12 @@ type TemplateResponse struct {
 	UpdatedAt                 string    `json:"updated_at"`
 }
 
-// ListTemplates returns all templates for the organization
+// ListTemplates returns all templates for the organization. Besides template
+// managers, the chat screen (template picker) and campaign pages list them.
 func (a *App) ListTemplates(r *fastglue.Request) error {
-	orgID, err := a.getOrgID(r)
+	orgID, _, err := a.requireAnyAuth(r, Perm{models.ResourceTemplates, models.ActionRead}, Perm{models.ResourceChat, models.ActionRead}, Perm{models.ResourceCampaigns, models.ActionRead}, Perm{models.ResourceCampaigns, models.ActionWrite})
 	if err != nil {
-		return r.SendErrorEnvelope(fasthttp.StatusUnauthorized, "Unauthorized", nil, "")
+		return nil
 	}
 
 	pg := parsePagination(r)
@@ -107,9 +110,9 @@ func (a *App) ListTemplates(r *fastglue.Request) error {
 
 // CreateTemplate creates a new message template
 func (a *App) CreateTemplate(r *fastglue.Request) error {
-	orgID, userID, err := a.getOrgAndUserID(r)
+	orgID, userID, err := a.requireAuth(r, models.ResourceTemplates, models.ActionWrite)
 	if err != nil {
-		return r.SendErrorEnvelope(fasthttp.StatusUnauthorized, "Unauthorized", nil, "")
+		return nil
 	}
 
 	var req TemplateRequest
@@ -195,11 +198,12 @@ func (a *App) CreateTemplate(r *fastglue.Request) error {
 	return r.SendEnvelope(templateToResponse(template))
 }
 
-// GetTemplate returns a single template
+// GetTemplate returns a single template. Campaign pages also fetch the
+// campaign's template (params, header type).
 func (a *App) GetTemplate(r *fastglue.Request) error {
-	orgID, err := a.getOrgID(r)
+	orgID, _, err := a.requireAnyAuth(r, Perm{models.ResourceTemplates, models.ActionRead}, Perm{models.ResourceCampaigns, models.ActionRead}, Perm{models.ResourceCampaigns, models.ActionWrite})
 	if err != nil {
-		return r.SendErrorEnvelope(fasthttp.StatusUnauthorized, "Unauthorized", nil, "")
+		return nil
 	}
 
 	id, err := parsePathUUID(r, "id", "template")
@@ -226,9 +230,9 @@ func (a *App) GetTemplate(r *fastglue.Request) error {
 
 // UpdateTemplate updates a message template
 func (a *App) UpdateTemplate(r *fastglue.Request) error {
-	orgID, userID, err := a.getOrgAndUserID(r)
+	orgID, userID, err := a.requireAuth(r, models.ResourceTemplates, models.ActionWrite)
 	if err != nil {
-		return r.SendErrorEnvelope(fasthttp.StatusUnauthorized, "Unauthorized", nil, "")
+		return nil
 	}
 
 	id, err := parsePathUUID(r, "id", "template")
@@ -322,9 +326,9 @@ func (a *App) UpdateTemplate(r *fastglue.Request) error {
 
 // DeleteTemplate deletes a message template
 func (a *App) DeleteTemplate(r *fastglue.Request) error {
-	orgID, userID, err := a.getOrgAndUserID(r)
+	orgID, userID, err := a.requireAuth(r, models.ResourceTemplates, models.ActionDelete)
 	if err != nil {
-		return r.SendErrorEnvelope(fasthttp.StatusUnauthorized, "Unauthorized", nil, "")
+		return nil
 	}
 
 	id, err := parsePathUUID(r, "id", "template")
@@ -358,9 +362,9 @@ func (a *App) DeleteTemplate(r *fastglue.Request) error {
 
 // SubmitTemplate submits a template to Meta for approval
 func (a *App) SubmitTemplate(r *fastglue.Request) error {
-	orgID, userID, err := a.getOrgAndUserID(r)
+	orgID, userID, err := a.requireAuth(r, models.ResourceTemplates, models.ActionWrite)
 	if err != nil {
-		return r.SendErrorEnvelope(fasthttp.StatusUnauthorized, "Unauthorized", nil, "")
+		return nil
 	}
 
 	id, err := parsePathUUID(r, "id", "template")
@@ -374,6 +378,7 @@ func (a *App) SubmitTemplate(r *fastglue.Request) error {
 	}
 
 	oldStatus := template.Status
+	oldUpdatedAt := template.UpdatedAt
 
 	// Only block if status is PENDING (awaiting approval - can't modify)
 	if template.MetaTemplateID != "" && template.Status == "PENDING" {
@@ -397,41 +402,84 @@ func (a *App) SubmitTemplate(r *fastglue.Request) error {
 	isUpdate := template.MetaTemplateID != ""
 
 	// Submit template to Meta
-	metaTemplateID, submitErr := a.submitTemplateToMeta(account, template)
+	result, submitErr := a.submitTemplateToMeta(account, template)
 	if submitErr != nil {
 		a.Log.Error("Failed to submit template to Meta", "error", submitErr)
 		return r.SendErrorEnvelope(fasthttp.StatusBadGateway, "Failed to submit template to Meta: "+submitErr.Error(), nil, "")
 	}
-	template.MetaTemplateID = metaTemplateID
 
-	// Update template status
-	// Both new submissions and updates go to PENDING for approval
-	message := "Template submitted to Meta for approval"
-	if isUpdate {
-		message = "Template updated and pending re-approval"
+	// A create returns the template's first status. Meta can reject a
+	// template at once while it checks the category, or approve some
+	// authentication templates at once. No review follows then, so this
+	// status may be the only one we get. An edit returns no status and goes
+	// back to review.
+	newStatus := string(models.TemplateStatusPending)
+	if result.Status != "" {
+		newStatus = strings.ToUpper(result.Status)
 	}
-	template.Status = "PENDING"
 
-	if err := a.DB.Save(template).Error; err != nil {
-		a.Log.Error("Failed to update template after submission", "error", err)
+	// Meta can put the template in a different category than the one we
+	// submitted. The category it returns is the one that applies.
+	updates := map[string]any{"meta_template_id": result.ID, "status": newStatus}
+	if result.Category != "" {
+		updates["category"] = strings.ToUpper(result.Category)
+	}
+
+	// Set the status only if the row has not changed since we read it. A
+	// status webhook for this template can arrive while we wait for Meta's
+	// reply, and its status is newer than the one in the reply. Comparing
+	// updated_at as well as status catches a webhook that wrote the status
+	// the row already had.
+	saved := a.DB.Model(&models.Template{}).
+		Where("id = ? AND status = ? AND updated_at = ?", template.ID, oldStatus, oldUpdatedAt).
+		Updates(updates)
+	if saved.Error == nil && saved.RowsAffected == 0 {
+		delete(updates, "status")
+		saved = a.DB.Model(&models.Template{}).
+			Where("id = ?", template.ID).
+			Updates(updates)
+	}
+	if saved.Error != nil {
+		a.Log.Error("Failed to update template after submission", "error", saved.Error)
 		return r.SendErrorEnvelope(fasthttp.StatusInternalServerError, "Template submitted but failed to update local record", nil, "")
+	}
+	if err := a.DB.First(template, "id = ?", template.ID).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			// The template was deleted while Meta created it, so Meta now
+			// has a template with no local record.
+			a.Log.Warn("Template deleted during submission, Meta template left without a local record",
+				"template_id", template.ID, "meta_template_id", result.ID)
+			return r.SendErrorEnvelope(fasthttp.StatusConflict, "Template was deleted while it was being submitted to Meta", nil, "")
+		}
+		a.Log.Error("Failed to reload template after submission", "error", err)
+		return r.SendErrorEnvelope(fasthttp.StatusInternalServerError, "Template submitted but failed to reload local record", nil, "")
+	}
+
+	message := "Template submitted to Meta for approval"
+	switch {
+	case template.Status == string(models.TemplateStatusRejected):
+		message = "Meta rejected the template"
+	case template.Status == string(models.TemplateStatusApproved):
+		message = "Meta approved the template"
+	case isUpdate:
+		message = "Template updated and pending re-approval"
 	}
 
 	a.logAudit(orgID, userID,
 		"template", template.ID, models.AuditActionUpdated, nil, nil,
-		map[string]any{"field": "published", "old_value": oldStatus, "new_value": "PENDING"},
+		map[string]any{"field": "published", "old_value": oldStatus, "new_value": template.Status},
 	)
 
 	return r.SendEnvelope(map[string]any{
 		"message":          message,
-		"meta_template_id": metaTemplateID,
+		"meta_template_id": template.MetaTemplateID,
 		"status":           template.Status,
 		"template":         templateToResponse(*template),
 	})
 }
 
 // submitTemplateToMeta submits a template to Meta's API (creates new or updates existing)
-func (a *App) submitTemplateToMeta(account *models.WhatsAppAccount, template *models.Template) (string, error) {
+func (a *App) submitTemplateToMeta(account *models.WhatsAppAccount, template *models.Template) (*whatsapp.TemplateResponse, error) {
 	waAccount := a.toWhatsAppAccount(account)
 
 	submission := &whatsapp.TemplateSubmission{
@@ -455,9 +503,9 @@ func (a *App) submitTemplateToMeta(account *models.WhatsAppAccount, template *mo
 
 // SyncTemplates syncs templates from Meta API
 func (a *App) SyncTemplates(r *fastglue.Request) error {
-	orgID, err := a.getOrgID(r)
+	orgID, _, err := a.requireAuth(r, models.ResourceTemplates, models.ActionSync)
 	if err != nil {
-		return r.SendErrorEnvelope(fasthttp.StatusUnauthorized, "Unauthorized", nil, "")
+		return nil
 	}
 
 	// Get account name from query or body
@@ -643,9 +691,9 @@ func convertFromJSONBArray(arr models.JSONBArray) []any {
 // UploadTemplateMedia uploads a media file for use as template header sample
 // Returns a file handle that can be used in template creation
 func (a *App) UploadTemplateMedia(r *fastglue.Request) error {
-	orgID, err := a.getOrgID(r)
+	orgID, _, err := a.requireAuth(r, models.ResourceTemplates, models.ActionWrite)
 	if err != nil {
-		return r.SendErrorEnvelope(fasthttp.StatusUnauthorized, "Unauthorized", nil, "")
+		return nil
 	}
 
 	// Get account name from form or query

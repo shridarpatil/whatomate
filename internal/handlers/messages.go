@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
-	"maps"
 	"net/http"
 	"net/url"
 	"path"
@@ -334,9 +333,11 @@ func (a *App) createOutgoingMessage(req OutgoingMessageRequest, opts MessageSend
 				// is only put on the outgoing Meta payload, never stored).
 				msg.MediaFilename = req.HeaderMediaFilename
 			}
-			// Store template buttons so they render in the chat bubble
-			if len(req.Template.Buttons) > 0 {
-				msg.InteractiveData = a.buildInteractiveData(req)
+			// Store the TEXT header and buttons so the chat bubble shows what
+			// the recipient sees (#450, #452).
+			header := templateutil.HeaderText(req.Template.HeaderType, req.Template.HeaderContent, req.HeaderParams, req.BodyParams)
+			if data := templateutil.TemplateMessageData(header, req.Template.Buttons, req.ButtonURLParams); data != nil {
+				msg.InteractiveData = data
 			}
 		}
 	}
@@ -351,36 +352,9 @@ func (a *App) createOutgoingMessage(req OutgoingMessageRequest, opts MessageSend
 	return msg
 }
 
-// buildInteractiveData creates the InteractiveData JSONB for interactive and template messages
+// buildInteractiveData creates the InteractiveData JSONB for interactive messages.
+// Template messages use templateutil.TemplateMessageData instead.
 func (a *App) buildInteractiveData(req OutgoingMessageRequest) models.JSONB {
-	// Template buttons: stored as JSONBArray on Template.Buttons
-	// Resolve dynamic URL params (e.g., {{1}}) before storing
-	if req.Template != nil && len(req.Template.Buttons) > 0 {
-		buttons := make([]any, len(req.Template.Buttons))
-		for i, btn := range req.Template.Buttons {
-			btnMap, ok := btn.(map[string]any)
-			if !ok {
-				buttons[i] = btn
-				continue
-			}
-			resolved := make(map[string]any, len(btnMap))
-			maps.Copy(resolved, btnMap)
-			if resolved["type"] == "URL" {
-				if urlStr, ok := resolved["url"].(string); ok {
-					idx := fmt.Sprintf("%d", i)
-					if val, exists := req.ButtonURLParams[idx]; exists {
-						resolved["url"] = templateutil.ParameterPattern.ReplaceAllString(urlStr, val)
-					}
-				}
-			}
-			buttons[i] = resolved
-		}
-		return models.JSONB{
-			"type":    "button",
-			"buttons": buttons,
-		}
-	}
-
 	switch req.InteractiveType {
 	case "cta_url":
 		return models.JSONB{
@@ -659,10 +633,13 @@ type SendTemplateMessageRequest struct {
 
 // SendTemplateMessage sends a template message to a contact or phone number.
 // Accepts either JSON body or multipart/form-data (when a header media file is included).
+// Requires chat:write. Users without contacts:read can only reach contacts
+// assigned to them (see scopeAssignedContact), and cannot create new contacts
+// by phone number.
 func (a *App) SendTemplateMessage(r *fastglue.Request) error {
-	orgID, userID, err := a.getOrgAndUserID(r)
+	orgID, userID, err := a.requireAuth(r, models.ResourceChat, models.ActionWrite)
 	if err != nil {
-		return r.SendErrorEnvelope(fasthttp.StatusUnauthorized, "Unauthorized", nil, "")
+		return nil
 	}
 
 	var req SendTemplateMessageRequest
@@ -779,16 +756,25 @@ func (a *App) SendTemplateMessage(r *fastglue.Request) error {
 		if err != nil {
 			return r.SendErrorEnvelope(fasthttp.StatusBadRequest, "Invalid contact_id", nil, "")
 		}
-		c, err := findByIDAndOrg[models.Contact](a.DB, r, cID, orgID, "Contact")
-		if err != nil {
-			return nil
+		var c models.Contact
+		query := a.scopeAssignedContact(a.DB.Where("id = ? AND organization_id = ?", cID, orgID), userID, orgID)
+		if err := query.First(&c).Error; err != nil {
+			return r.SendErrorEnvelope(fasthttp.StatusNotFound, "Contact not found", nil, "")
 		}
-		contact = c
+		contact = &c
 	} else {
 		// Find or create contact from phone number
 		phoneNumber := req.PhoneNumber
 		var c models.Contact
 		err := a.DB.Where("phone_number = ? AND organization_id = ?", phoneNumber, orgID).First(&c).Error
+		// Restricted users (no contacts:read) may only message existing
+		// contacts assigned to them, never create one from a new number.
+		if !a.HasPermission(userID, models.ResourceContacts, models.ActionRead, orgID) {
+			if err != nil || a.scopeAssignedContact(a.DB.Where("id = ?", c.ID), userID, orgID).
+				First(&models.Contact{}).Error != nil {
+				return r.SendErrorEnvelope(fasthttp.StatusNotFound, "Contact not found", nil, "")
+			}
+		}
 		if err != nil {
 			// Contact not found, create new one
 			c = models.Contact{
