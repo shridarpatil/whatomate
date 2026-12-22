@@ -3,6 +3,7 @@ import { createHttpClient, type HttpClient, type HttpError, type RequestConfig }
 // Get base path from server-injected config or fallback
 const basePath = ((window as any).__BASE_PATH__ ?? '').replace(/\/$/, '')
 const API_BASE_URL = import.meta.env.VITE_API_URL || `${basePath}/api`
+const NO_REFRESH_PATHS = ['/auth/login', '/auth/register', '/auth/refresh', '/auth/logout']
 
 // Helper to read a cookie by name
 function getCookie(name: string): string | null {
@@ -91,11 +92,12 @@ export const api: HttpClient = createHttpClient({
   onError: async (error: HttpError, retry) => {
     const originalRequest = error.config
 
-    // Skip token refresh logic for auth endpoints
-    const isAuthEndpoint = originalRequest?.url?.startsWith('/auth/')
+    // Only public/session-lifecycle auth endpoints must not trigger a refresh.
+    // Authenticated endpoints under /auth, such as /auth/ws-token, still retry.
+    const shouldSkipRefresh = NO_REFRESH_PATHS.some((path) => originalRequest?.url?.startsWith(path))
 
-    // Handle 401 errors - try to refresh token (but not for auth endpoints)
-    if (error.response?.status === 401 && !originalRequest._retry && !isAuthEndpoint) {
+    // Handle 401 errors - try to refresh token (but not for those endpoints)
+    if (error.response?.status === 401 && !originalRequest._retry && !shouldSkipRefresh) {
       originalRequest._retry = true
 
       // If a refresh is already in flight, queue this request to wait for it

@@ -67,6 +67,20 @@ describe('api client', () => {
     expect(fetchMock).toHaveBeenCalledTimes(1)
   })
 
+  it('refreshes and retries an expired websocket token request', async () => {
+    fetchMock
+      .mockResolvedValueOnce(jsonRes({}, 401))
+      .mockResolvedValueOnce(jsonRes({}, 200))
+      .mockResolvedValueOnce(jsonRes({ token: 'ws-token' }, 200))
+
+    const res = await api.get('/auth/ws-token')
+
+    expect(res.data).toEqual({ token: 'ws-token' })
+    expect(fetchMock).toHaveBeenCalledTimes(3)
+    expect(fetchMock.mock.calls[1][0]).toContain('/auth/refresh')
+    expect(fetchMock.mock.calls[2][0]).toContain('/auth/ws-token')
+  })
+
   it('failed refresh logs out', async () => {
     localStorage.setItem('user', 'u')
     localStorage.setItem('auth_token', 't')
