@@ -21,7 +21,7 @@ Each data source exposes a fixed set of filterable and group-by fields:
 | Data source | Fields |
 |-------------|--------|
 | `messages` | `status`, `direction`, `message_type`, `whatsapp_account` |
-| `contacts` | `whatsapp_account`, `is_read` |
+| `contacts` | `whatsapp_account`, `is_read`, `marketing_opt_out` |
 | `campaigns` | `status`, `message_status` |
 | `transfers` | `status`, `source` |
 | `sessions` | `status` |
@@ -107,7 +107,7 @@ GET /api/widgets/data-sources
   "data": {
     "data_sources": [
       { "name": "messages", "label": "Messages", "fields": ["status", "direction", "message_type", "whatsapp_account"] },
-      { "name": "contacts", "label": "Contacts", "fields": ["whatsapp_account", "is_read"] }
+      { "name": "contacts", "label": "Contacts", "fields": ["whatsapp_account", "is_read", "marketing_opt_out"] }
     ],
     "metrics": ["count", "sum", "avg"],
     "display_types": ["number", "percentage", "chart", "table", "shortcuts"],
@@ -173,6 +173,26 @@ POST /api/widgets
 ### Response
 
 Returns the created widget object.
+
+### Current contact totals
+
+Contact widgets count contacts with message activity in the selected date range by default. Set `config.count_mode` to `current_total` to count all matching contacts in your organization, including contacts with no message activity. This mode requires `data_source: "contacts"`, `metric: "count"` and `display_type: "number"`.
+
+```json
+{
+  "name": "Marketing opt-outs",
+  "data_source": "contacts",
+  "metric": "count",
+  "display_type": "number",
+  "config": { "count_mode": "current_total" },
+  "filters": [
+    { "field": "marketing_opt_out", "operator": "equals", "value": "true" }
+  ],
+  "show_change": false
+}
+```
+
+`marketing_opt_out` accepts `equals` or `not_equals` with the string value `"true"` or `"false"`. Current totals ignore the dashboard date range and do not compute a previous-period comparison. Their `prev_value` and `change` response fields are zero, not comparisons. Omit `count_mode` or set it to `activity` to retain date-based counting.
 
 ## Update Widget
 
