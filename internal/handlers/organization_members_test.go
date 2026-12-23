@@ -620,6 +620,151 @@ func TestApp_ListMyOrganizations_Unauthorized(t *testing.T) {
 	assert.Equal(t, fasthttp.StatusUnauthorized, testutil.GetResponseStatusCode(req))
 }
 
+type myOrgsPage struct {
+	Organizations []struct {
+		OrganizationID uuid.UUID `json:"organization_id"`
+		Name           string    `json:"name"`
+	} `json:"organizations"`
+	Total int `json:"total"`
+	Page  int `json:"page"`
+	Limit int `json:"limit"`
+}
+
+func listMyOrgs(t *testing.T, app *handlers.App, userID uuid.UUID, params map[string]any) myOrgsPage {
+	t.Helper()
+
+	req := testutil.NewGETRequest(t)
+	testutil.SetPathParam(req, "user_id", userID)
+	for key, value := range params {
+		testutil.SetQueryParam(req, key, value)
+	}
+
+	require.NoError(t, app.ListMyOrganizations(req))
+	require.Equal(t, fasthttp.StatusOK, testutil.GetResponseStatusCode(req))
+
+	var page myOrgsPage
+	testutil.ParseEnvelopeResponse(t, req, &page)
+	return page
+}
+
+func (p myOrgsPage) names() []string {
+	names := make([]string, 0, len(p.Organizations))
+	for _, o := range p.Organizations {
+		names = append(names, o.Name)
+	}
+	return names
+}
+
+func createNamedOrg(t *testing.T, app *handlers.App, name string) *models.Organization {
+	t.Helper()
+
+	org := testutil.CreateTestOrganization(t, app.DB)
+	require.NoError(t, app.DB.Model(org).Update("name", name).Error)
+	return org
+}
+
+func addMembership(t *testing.T, app *handlers.App, userID, orgID uuid.UUID) {
+	t.Helper()
+
+	require.NoError(t, app.DB.Create(&models.UserOrganization{
+		BaseModel:      models.BaseModel{ID: uuid.New()},
+		UserID:         userID,
+		OrganizationID: orgID,
+	}).Error)
+}
+
+func TestApp_ListMyOrganizations_DefaultLimit(t *testing.T) {
+	t.Parallel()
+
+	app := newTestApp(t)
+	home := testutil.CreateTestOrganization(t, app.DB)
+	user := testutil.CreateTestUser(t, app.DB, home.ID, testutil.WithEmail(testutil.UniqueEmail("my-orgs-limit")))
+	for range 50 {
+		addMembership(t, app, user.ID, testutil.CreateTestOrganization(t, app.DB).ID)
+	}
+
+	// A limit over the maximum falls back to the default, as parsePagination does.
+	for _, params := range []map[string]any{nil, {"limit": 500}} {
+		got := listMyOrgs(t, app, user.ID, params)
+
+		assert.Len(t, got.Organizations, 50)
+		assert.Equal(t, 51, got.Total)
+		assert.Equal(t, 1, got.Page)
+		assert.Equal(t, 50, got.Limit)
+	}
+}
+
+func TestApp_ListMyOrganizations_Pages(t *testing.T) {
+	t.Parallel()
+
+	app := newTestApp(t)
+	home := testutil.CreateTestOrganization(t, app.DB)
+	user := testutil.CreateTestUser(t, app.DB, home.ID, testutil.WithEmail(testutil.UniqueEmail("my-orgs-pages")))
+	for range 2 {
+		addMembership(t, app, user.ID, testutil.CreateTestOrganization(t, app.DB).ID)
+	}
+
+	first := listMyOrgs(t, app, user.ID, map[string]any{"limit": 2, "page": 1})
+	second := listMyOrgs(t, app, user.ID, map[string]any{"limit": 2, "page": 2})
+
+	assert.Len(t, first.Organizations, 2)
+	assert.Len(t, second.Organizations, 1)
+	assert.Equal(t, 3, first.Total)
+	assert.Equal(t, 3, second.Total)
+
+	seen := map[uuid.UUID]bool{}
+	for _, o := range append(first.Organizations, second.Organizations...) {
+		seen[o.OrganizationID] = true
+	}
+	assert.Len(t, seen, 3)
+}
+
+func TestApp_ListMyOrganizations_Search(t *testing.T) {
+	t.Parallel()
+
+	app := newTestApp(t)
+	home := createNamedOrg(t, app, "Home Workspace")
+	user := testutil.CreateTestUser(t, app.DB, home.ID, testutil.WithEmail(testutil.UniqueEmail("my-orgs-search")))
+	addMembership(t, app, user.ID, createNamedOrg(t, app, "Acme ZETA Labs").ID)
+	createNamedOrg(t, app, "Zeta Not A Member")
+
+	got := listMyOrgs(t, app, user.ID, map[string]any{"search": "zeta"})
+
+	assert.Equal(t, []string{"Acme ZETA Labs"}, got.names())
+	assert.Equal(t, 1, got.Total)
+}
+
+func TestApp_ListMyOrganizations_Order(t *testing.T) {
+	t.Parallel()
+
+	app := newTestApp(t)
+	// The default org sorts last by name, so it only comes first if default wins.
+	home := createNamedOrg(t, app, "Zulu")
+	user := testutil.CreateTestUser(t, app.DB, home.ID, testutil.WithEmail(testutil.UniqueEmail("my-orgs-order")))
+	addMembership(t, app, user.ID, createNamedOrg(t, app, "Charlie").ID)
+	addMembership(t, app, user.ID, createNamedOrg(t, app, "Bravo").ID)
+
+	got := listMyOrgs(t, app, user.ID, nil)
+
+	assert.Equal(t, []string{"Zulu", "Bravo", "Charlie"}, got.names())
+}
+
+func TestApp_ListMyOrganizations_DeletedOrg(t *testing.T) {
+	t.Parallel()
+
+	app := newTestApp(t)
+	home := createNamedOrg(t, app, "Kept")
+	user := testutil.CreateTestUser(t, app.DB, home.ID, testutil.WithEmail(testutil.UniqueEmail("my-orgs-deleted")))
+	gone := createNamedOrg(t, app, "Gone")
+	addMembership(t, app, user.ID, gone.ID)
+	require.NoError(t, app.DB.Delete(gone).Error)
+
+	got := listMyOrgs(t, app, user.ID, nil)
+
+	assert.Equal(t, []string{"Kept"}, got.names())
+	assert.Equal(t, 1, got.Total)
+}
+
 // --- SwitchOrg Tests ---
 
 func TestApp_SwitchOrg_Success(t *testing.T) {
