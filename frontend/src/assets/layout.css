@@ -159,3 +159,165 @@
   dl.stat-row { display: grid; grid-template-columns: repeat(auto-fit, minmax(7rem, 1fr)); gap: var(--space-4); margin: 0; }
   dl.stat-row dd { margin: 0; }
 }
+
+/* Conversation lifecycle; scoped to the native inbox controls. */
+@layer layout {
+.inbox-ui { color: var(--foreground);
+  font-size: 0.875rem;
+  line-height: 1.5; }
+.inbox-caption { color: var(--muted-foreground);
+  font-size: 0.8125rem; }
+.inbox-badge { display: inline-flex;
+  align-items: center;
+  gap: 0.375rem;
+  padding: 0.125rem 0.5rem;
+  border-radius: 0.375rem;
+  background: var(--muted);
+  font-size: 0.75rem;
+  font-weight: 500;
+  white-space: nowrap; }
+.inbox-badge[data-state='active'] { color: var(--primary);
+  background: color-mix(in srgb, var(--primary) 10%, transparent); }
+.inbox-label { display: grid;
+  align-content: start;
+  gap: 0.375rem;
+  font-weight: 500;
+  font-size: 0.8125rem; }
+.inbox-label > textarea { min-height: 5.5rem;
+  resize: vertical; }
+.inbox-ui input:disabled,
+.inbox-ui select:disabled,
+.inbox-ui textarea:disabled { opacity: 0.6;
+  cursor: not-allowed; }
+.inbox-case-toolbar { padding: 0.625rem 1rem;
+  border-bottom: 1px solid var(--border);
+  background: var(--card);
+  flex-shrink: 0; }
+.inbox-case-controls { display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.5rem; }
+.inbox-case-select { display: inline-flex;
+  align-items: center;
+  gap: 0.375rem;
+  background: color-mix(in srgb, var(--muted) 50%, transparent);
+  border: 1px solid var(--border);
+  border-radius: 0.5rem;
+  padding: 0.375rem 0.5rem; }
+.inbox-case-select select { min-width: 0;
+  background: transparent;
+  font-size: 0.8125rem;
+  max-width: 12rem; }
+.inbox-case-select:focus-within { outline: 2px solid color-mix(in srgb, var(--foreground) 75%, transparent);
+  outline-offset: 2px; }
+.inbox-case-details { display: grid;
+  gap: 1rem; }
+.inbox-history summary { cursor: pointer;
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  font-weight: 600; }
+.inbox-history ol { margin-top: 0.75rem;
+  padding: 0;
+  max-height: 20rem;
+  overflow: auto;
+  list-style: none; }
+.inbox-history li { border-top: 1px solid var(--border);
+  padding-block: 0.625rem;
+  font-size: 0.8125rem; }
+.inbox-case-toolbar { padding: 0.625rem 0.75rem; }
+.inbox-case-controls { gap: 0.375rem; }
+.inbox-case-select { padding: 0.375rem; }
+.inbox-ui :is(h1,h2,h3,p,fieldset) { margin: 0; }
+.inbox-ui :is(h2,h3) { font-size: 1rem; }
+.inbox-ui button { min-height: 44px; }
+:where(.inbox-ui, .inbox-ui *).grid { display:grid; }
+:where(.inbox-ui, .inbox-ui *).block { display:block; }
+:where(.inbox-ui, .inbox-ui *).flex { display:flex; }
+:where(.inbox-ui, .inbox-ui *).items-center { align-items:center; }
+:where(.inbox-ui, .inbox-ui *).items-start { align-items:flex-start; }
+:where(.inbox-ui, .inbox-ui *).flex-wrap { flex-wrap:wrap; }
+:where(.inbox-ui, .inbox-ui *).flex-1 { flex:1 1 0%; }
+:where(.inbox-ui, .inbox-ui *).shrink-0 { flex-shrink:0; }
+:where(.inbox-ui, .inbox-ui *).min-w-0 { min-width:0; }
+:where(.inbox-ui, .inbox-ui *).font-medium { font-weight:500; }
+:where(.inbox-ui, .inbox-ui *).font-semibold { font-weight:600; }
+:where(.inbox-ui, .inbox-ui *).whitespace-pre-wrap { white-space:pre-wrap; }
+:where(.inbox-ui, .inbox-ui *).break-words { overflow-wrap:anywhere; }
+:where(.inbox-ui, .inbox-ui *).truncate { overflow:hidden;text-overflow:ellipsis;white-space:nowrap; }
+:where(.inbox-ui, .inbox-ui *).text-sm { font-size:.875rem; }
+:where(.inbox-ui, .inbox-ui *).text-xs { font-size:.75rem; }
+:where(.inbox-ui, .inbox-ui *).text-destructive { color:var(--danger); }
+:where(.inbox-ui, .inbox-ui *).overflow-auto { overflow:auto; }
+:where(.inbox-ui, .inbox-ui *).self-end { align-self:flex-end; }
+:where(.inbox-ui, .inbox-ui *).border-t { border-top:1px solid var(--border); }
+:where(.inbox-ui, .inbox-ui *).border-border { border-color:var(--border); }
+:where(.inbox-ui, .inbox-ui *).rounded-lg { border-radius:.5rem; }
+:where(.inbox-ui, .inbox-ui *).inbox-preview-surface { background:color-mix(in srgb,var(--muted) 60%,transparent); }
+:where(.inbox-ui, .inbox-ui *).min-w-40 { min-width:10rem; }
+:where(.inbox-ui, .inbox-ui *).max-h-28 { max-height:7rem; }
+:where(.inbox-ui, .inbox-ui *).gap-1 { gap:0.25rem; }
+:where(.inbox-ui, .inbox-ui *).mt-1 { margin-top:0.25rem; }
+:where(.inbox-ui, .inbox-ui *).mb-1 { margin-bottom:0.25rem; }
+:where(.inbox-ui, .inbox-ui *).mr-1 { margin-right:0.25rem; }
+:where(.inbox-ui, .inbox-ui *).my-1 { margin-top:0.25rem;margin-bottom:0.25rem; }
+:where(.inbox-ui, .inbox-ui *).p-1 { padding:0.25rem; }
+:where(.inbox-ui, .inbox-ui *).py-1 { padding-top:0.25rem;padding-bottom:0.25rem; }
+:where(.inbox-ui, .inbox-ui *).px-1 { padding-left:0.25rem;padding-right:0.25rem; }
+:where(.inbox-ui, .inbox-ui *).pt-1 { padding-top:0.25rem; }
+:where(.inbox-ui, .inbox-ui *).pb-1 { padding-bottom:0.25rem; }
+:where(.inbox-ui, .inbox-ui *).inbox-gap-small { gap:0.375rem; }
+:where(.inbox-ui, .inbox-ui *).inbox-icon-gap { margin-right:0.375rem; }
+:where(.inbox-ui, .inbox-ui *).gap-2 { gap:0.5rem; }
+:where(.inbox-ui, .inbox-ui *).mt-2 { margin-top:0.5rem; }
+:where(.inbox-ui, .inbox-ui *).mb-2 { margin-bottom:0.5rem; }
+:where(.inbox-ui, .inbox-ui *).mr-2 { margin-right:0.5rem; }
+:where(.inbox-ui, .inbox-ui *).my-2 { margin-top:0.5rem;margin-bottom:0.5rem; }
+:where(.inbox-ui, .inbox-ui *).p-2 { padding:0.5rem; }
+:where(.inbox-ui, .inbox-ui *).py-2 { padding-top:0.5rem;padding-bottom:0.5rem; }
+:where(.inbox-ui, .inbox-ui *).px-2 { padding-left:0.5rem;padding-right:0.5rem; }
+:where(.inbox-ui, .inbox-ui *).pt-2 { padding-top:0.5rem; }
+:where(.inbox-ui, .inbox-ui *).pb-2 { padding-bottom:0.5rem; }
+:where(.inbox-ui, .inbox-ui *).gap-3 { gap:0.75rem; }
+:where(.inbox-ui, .inbox-ui *).mt-3 { margin-top:0.75rem; }
+:where(.inbox-ui, .inbox-ui *).mb-3 { margin-bottom:0.75rem; }
+:where(.inbox-ui, .inbox-ui *).mr-3 { margin-right:0.75rem; }
+:where(.inbox-ui, .inbox-ui *).my-3 { margin-top:0.75rem;margin-bottom:0.75rem; }
+:where(.inbox-ui, .inbox-ui *).p-3 { padding:0.75rem; }
+:where(.inbox-ui, .inbox-ui *).py-3 { padding-top:0.75rem;padding-bottom:0.75rem; }
+:where(.inbox-ui, .inbox-ui *).px-3 { padding-left:0.75rem;padding-right:0.75rem; }
+:where(.inbox-ui, .inbox-ui *).pt-3 { padding-top:0.75rem; }
+:where(.inbox-ui, .inbox-ui *).pb-3 { padding-bottom:0.75rem; }
+:where(.inbox-ui, .inbox-ui *).gap-4 { gap:1rem; }
+:where(.inbox-ui, .inbox-ui *).mt-4 { margin-top:1rem; }
+:where(.inbox-ui, .inbox-ui *).mb-4 { margin-bottom:1rem; }
+:where(.inbox-ui, .inbox-ui *).mr-4 { margin-right:1rem; }
+:where(.inbox-ui, .inbox-ui *).my-4 { margin-top:1rem;margin-bottom:1rem; }
+:where(.inbox-ui, .inbox-ui *).p-4 { padding:1rem; }
+:where(.inbox-ui, .inbox-ui *).py-4 { padding-top:1rem;padding-bottom:1rem; }
+:where(.inbox-ui, .inbox-ui *).px-4 { padding-left:1rem;padding-right:1rem; }
+:where(.inbox-ui, .inbox-ui *).pt-4 { padding-top:1rem; }
+:where(.inbox-ui, .inbox-ui *).pb-4 { padding-bottom:1rem; }
+:where(.inbox-ui, .inbox-ui *).gap-6 { gap:1.5rem; }
+:where(.inbox-ui, .inbox-ui *).mt-6 { margin-top:1.5rem; }
+:where(.inbox-ui, .inbox-ui *).mb-6 { margin-bottom:1.5rem; }
+:where(.inbox-ui, .inbox-ui *).mr-6 { margin-right:1.5rem; }
+:where(.inbox-ui, .inbox-ui *).my-6 { margin-top:1.5rem;margin-bottom:1.5rem; }
+:where(.inbox-ui, .inbox-ui *).p-6 { padding:1.5rem; }
+:where(.inbox-ui, .inbox-ui *).py-6 { padding-top:1.5rem;padding-bottom:1.5rem; }
+:where(.inbox-ui, .inbox-ui *).px-6 { padding-left:1.5rem;padding-right:1.5rem; }
+:where(.inbox-ui, .inbox-ui *).pt-6 { padding-top:1.5rem; }
+:where(.inbox-ui, .inbox-ui *).pb-6 { padding-bottom:1.5rem; }
+:where(.inbox-ui, .inbox-ui *).inbox-icon-height-small { height:0.875rem; }
+:where(.inbox-ui, .inbox-ui *).inbox-icon-width-small { width:0.875rem; }
+:where(.inbox-ui, .inbox-ui *).h-4 { height:1rem; }
+:where(.inbox-ui, .inbox-ui *).w-4 { width:1rem; }
+:where(.inbox-ui, .inbox-ui *).h-5 { height:1.25rem; }
+:where(.inbox-ui, .inbox-ui *).w-5 { width:1.25rem; }
+:where(.inbox-ui, .inbox-ui *).h-6 { height:1.5rem; }
+:where(.inbox-ui, .inbox-ui *).w-6 { width:1.5rem; }
+:where(.inbox-ui, .inbox-ui *).h-8 { height:2rem; }
+:where(.inbox-ui, .inbox-ui *).w-8 { width:2rem; }
+:where(.inbox-ui, .inbox-ui *).ml-auto { margin-left:auto; }
+@media (max-width: 40rem) { .inbox-ui button { min-height: 2.75rem; } .inbox-case-toolbar { padding-inline: .75rem; } }
+}
