@@ -16,6 +16,7 @@ import (
 	"github.com/shridarpatil/whatomate/pkg/whatsapp"
 	"github.com/valyala/fasthttp"
 	"github.com/zerodha/fastglue"
+	"gorm.io/gorm"
 )
 
 // AccountRequest represents the request body for creating/updating an account
@@ -622,9 +623,16 @@ func (a *App) ExchangeToken(r *fastglue.Request) error {
 		return r.SendErrorEnvelope(fasthttp.StatusInternalServerError, err.Error(), nil, "")
 	}
 
+	// Templates, flows and keyword rules reference the account by name, so a
+	// reconnect keeps the existing name unless the caller asked for a new one.
+	if existingAccount && req.Name == "" {
+		account.Name = oldAccount.Name
+	}
+
 	// 4. Attempt Auto-Registration
+	// A restored account has no usable prior status: it starts over as pending.
 	var priorStatus string
-	if oldAccount != nil {
+	if oldAccount != nil && !oldAccount.DeletedAt.Valid {
 		priorStatus = oldAccount.Status
 	}
 	regErr := a.attemptAutoRegistration(ctx, account, phoneInfo, accessToken, priorStatus)
@@ -641,7 +649,8 @@ func (a *App) ExchangeToken(r *fastglue.Request) error {
 		return r.SendErrorEnvelope(fasthttp.StatusInternalServerError, err.Error(), nil, "")
 	}
 
-	if err := a.DB.Save(account).Error; err != nil {
+	// Unscoped so that restoring a soft-deleted account writes deleted_at = NULL.
+	if err := a.DB.Unscoped().Save(account).Error; err != nil {
 		a.Log.Error("Failed to save account", "error", err)
 		return r.SendErrorEnvelope(fasthttp.StatusInternalServerError, "Failed to save account", nil, "")
 	}
@@ -763,6 +772,13 @@ func (a *App) createOrUpdateAccount(ctx context.Context, orgID uuid.UUID, phoneI
 		oldAccount = &temp
 	}
 
+	// Reconnecting a deleted number restores its row; the unique index on
+	// (organization_id, phone_id) rules out inserting a second one.
+	restored := existingAccount && account.DeletedAt.Valid
+	if restored {
+		account.DeletedAt = gorm.DeletedAt{}
+	}
+
 	// Fetch phone info from Meta using WhatsApp service unconditionally
 	phoneInfo, err := a.WhatsApp.GetPhoneNumberInfo(ctx, phoneID, accessToken, a.Config.WhatsApp.APIVersion)
 	if err != nil {
@@ -809,7 +825,7 @@ func (a *App) createOrUpdateAccount(ctx context.Context, orgID uuid.UUID, phoneI
 	account.AccessToken = accessToken
 	account.AppSecret = appSecret
 	account.WebhookVerifyToken = webhookVerifyToken
-	if !existingAccount {
+	if !existingAccount || restored {
 		account.Status = "pending_registration"
 	}
 	account.IsSMB = isSMB
@@ -823,7 +839,7 @@ func (a *App) createOrUpdateAccount(ctx context.Context, orgID uuid.UUID, phoneI
 		account.APIVersion = a.defaultAPIVersion()
 	}
 
-	if !existingAccount {
+	if !existingAccount || restored {
 		account.IsDefaultIncoming = false
 		account.IsDefaultOutgoing = false
 		account.AutoReadReceipt = false

@@ -11,6 +11,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/shridarpatil/whatomate/internal/crypto"
+	"github.com/shridarpatil/whatomate/internal/handlers"
 	"github.com/shridarpatil/whatomate/internal/models"
 	"github.com/shridarpatil/whatomate/pkg/whatsapp"
 	"github.com/shridarpatil/whatomate/test/testutil"
@@ -659,4 +660,101 @@ func TestApp_RegisterPhoneNumber_CrossOrgIsolation(t *testing.T) {
 	err := app.RegisterPhoneNumber(req)
 	require.NoError(t, err)
 	assert.Equal(t, fasthttp.StatusNotFound, testutil.GetResponseStatusCode(req))
+}
+
+// --- ExchangeToken reconnect tests ---
+
+// newReconnectMetaServer mocks Meta for a coexistence (SMB) number, which
+// skips registration. Every call reports a different verified name, as a
+// renamed business would.
+func newReconnectMetaServer(t *testing.T, phoneID, wabaID string) *httptest.Server {
+	t.Helper()
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		path := r.URL.Path
+		switch {
+		case strings.Contains(path, "/oauth/access_token"):
+			_ = json.NewEncoder(w).Encode(map[string]string{"access_token": "EAABwzLixnjYBO1234567890"})
+		case strings.Contains(path, phoneID):
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"verified_name":        fmt.Sprintf("Test Business %d", time.Now().UnixNano()),
+				"display_phone_number": "+1234567890",
+				"platform_type":        "SMB",
+			})
+		case strings.Contains(path, wabaID):
+			_ = json.NewEncoder(w).Encode(map[string]bool{"success": true})
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	t.Cleanup(srv.Close)
+	return srv
+}
+
+func exchangeToken(t *testing.T, app *handlers.App, orgID, userID uuid.UUID, phoneID, wabaID string) {
+	t.Helper()
+
+	req := testutil.NewJSONRequest(t, map[string]any{
+		"code":     "test_auth_code_123",
+		"phone_id": phoneID,
+		"waba_id":  wabaID,
+	})
+	testutil.SetAuthContext(req, orgID, userID)
+
+	require.NoError(t, app.ExchangeToken(req))
+	require.Equal(t, fasthttp.StatusOK, testutil.GetResponseStatusCode(req))
+}
+
+func TestApp_ExchangeToken_RestoresDeletedAccount(t *testing.T) {
+	t.Parallel()
+
+	app := newTestApp(t)
+	org := testutil.CreateTestOrganization(t, app.DB)
+	user := createAdminUser(t, app, org.ID)
+
+	phoneID := "rst-phone-" + uuid.NewString()
+	wabaID := "rst-waba-" + uuid.NewString()
+	app.WhatsApp = whatsapp.NewWithBaseURL(app.Log, newReconnectMetaServer(t, phoneID, wabaID).URL)
+
+	exchangeToken(t, app, org.ID, user.ID, phoneID, wabaID)
+
+	var original models.WhatsAppAccount
+	require.NoError(t, app.DB.Where("phone_id = ? AND organization_id = ?", phoneID, org.ID).First(&original).Error)
+	require.NoError(t, app.DB.Model(&original).Update("is_default_outgoing", true).Error)
+	require.NoError(t, app.DB.Delete(&original).Error)
+
+	exchangeToken(t, app, org.ID, user.ID, phoneID, wabaID)
+
+	// The default scope hides soft-deleted rows, so this only finds a restored account.
+	var restored models.WhatsAppAccount
+	require.NoError(t, app.DB.Where("phone_id = ? AND organization_id = ?", phoneID, org.ID).First(&restored).Error)
+	assert.Equal(t, original.ID, restored.ID)
+	assert.Equal(t, original.Name, restored.Name)
+	assert.Equal(t, "active", restored.Status)
+	assert.False(t, restored.IsDefaultOutgoing, "a restored account must not come back as a default")
+}
+
+func TestApp_ExchangeToken_ReconnectKeepsAccountName(t *testing.T) {
+	t.Parallel()
+
+	app := newTestApp(t)
+	org := testutil.CreateTestOrganization(t, app.DB)
+	user := createAdminUser(t, app, org.ID)
+
+	phoneID := "ren-phone-" + uuid.NewString()
+	wabaID := "ren-waba-" + uuid.NewString()
+	app.WhatsApp = whatsapp.NewWithBaseURL(app.Log, newReconnectMetaServer(t, phoneID, wabaID).URL)
+
+	exchangeToken(t, app, org.ID, user.ID, phoneID, wabaID)
+
+	var original models.WhatsAppAccount
+	require.NoError(t, app.DB.Where("phone_id = ? AND organization_id = ?", phoneID, org.ID).First(&original).Error)
+
+	exchangeToken(t, app, org.ID, user.ID, phoneID, wabaID)
+
+	// Templates, flows and keyword rules reference the account by name.
+	var reconnected models.WhatsAppAccount
+	require.NoError(t, app.DB.Where("phone_id = ? AND organization_id = ?", phoneID, org.ID).First(&reconnected).Error)
+	assert.Equal(t, original.ID, reconnected.ID)
+	assert.Equal(t, original.Name, reconnected.Name)
 }
