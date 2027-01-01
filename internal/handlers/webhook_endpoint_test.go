@@ -357,25 +357,29 @@ func TestApp_WebhookHandler_SignedForAnotherAccount_Rejected(t *testing.T) {
 	attacker := createSecretAccount(t, app, "attacker-secret")
 	victim := createSecretAccount(t, app, "victim-secret")
 
-	body, _ := json.Marshal(map[string]any{
-		"object": "whatsapp_business_account",
-		"entry": []map[string]any{{
-			"id": attacker.BusinessID,
-			"changes": []map[string]any{
-				{"field": "messages", "value": map[string]any{
-					"messaging_product": "whatsapp",
-					"metadata":          map[string]any{"phone_number_id": attacker.PhoneID},
-				}},
-				{"field": "messages", "value": map[string]any{
-					"messaging_product": "whatsapp",
-					"metadata":          map[string]any{"phone_number_id": victim.PhoneID},
-				}},
-			},
-		}},
-	})
+	change := func(phoneID string) map[string]any {
+		return map[string]any{"field": "messages", "value": map[string]any{
+			"messaging_product": "whatsapp",
+			"metadata":          map[string]any{"phone_number_id": phoneID},
+		}}
+	}
+	payload := func(changes ...map[string]any) []byte {
+		body, _ := json.Marshal(map[string]any{
+			"object": "whatsapp_business_account",
+			"entry":  []map[string]any{{"id": attacker.BusinessID, "changes": changes}},
+		})
+		return body
+	}
 
-	status := postWebhook(t, app, body, signWebhook(body, "attacker-secret"))
-	assert.Equal(t, fasthttp.StatusForbidden, status)
+	body := payload(change(victim.PhoneID))
+	assert.Equal(t, fasthttp.StatusForbidden, postWebhook(t, app, body, signWebhook(body, "attacker-secret")))
+
+	// Together with a number the signature does prove, the request is
+	// accepted and only the victim's change is skipped: Meta batches the
+	// numbers of one app, so one unproven number must not fail the others.
+	// (TestAuthorizeWebhook_UnprovenNumberSkippedNotRefused checks the skip.)
+	body = payload(change(attacker.PhoneID), change(victim.PhoneID))
+	assert.Equal(t, fasthttp.StatusOK, postWebhook(t, app, body, signWebhook(body, "attacker-secret")))
 }
 
 func makeTemplateStatusPayload(wabaID string) []byte {

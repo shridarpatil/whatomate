@@ -1360,6 +1360,16 @@ type Reaction struct {
 	FromUser  string `json:"from_user,omitempty"`  // User ID if from agent
 }
 
+// minReactionWAMIDSuffix is the shortest WAMID suffix a reaction is matched
+// by. The suffix is the message's own ID, 16 characters or more in WAMIDs
+// Meta issues.
+const minReactionWAMIDSuffix = 12
+
+// escapeLike escapes the LIKE wildcards in s, for use with ESCAPE '\'.
+func escapeLike(s string) string {
+	return strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`).Replace(s)
+}
+
 // handleIncomingReaction handles incoming reaction messages from WhatsApp
 func (a *App) handleIncomingReaction(account *models.WhatsAppAccount, fromPhone, messageWAMID, emoji, profileName string) {
 	a.Log.Info("Handling incoming reaction",
@@ -1372,15 +1382,21 @@ func (a *App) handleIncomingReaction(account *models.WhatsAppAccount, fromPhone,
 	// WhatsApp encodes phone numbers in the WAMID prefix, so the same message
 	// has different WAMIDs from sender vs recipient perspective.
 	// We match on the suffix after "FQIA" + 4 chars (type indicator like "ERgS" or "EhgU")
+	if messageWAMID == "" {
+		a.Log.Warn("Ignoring reaction without a message ID", "from", fromPhone)
+		return
+	}
 	var message models.Message
 	if err := a.DB.Where("whats_app_message_id = ? AND organization_id = ?", messageWAMID, account.OrganizationID).First(&message).Error; err != nil {
 		// Try matching on WAMID suffix (the unique message ID part)
 		if idx := strings.Index(messageWAMID, "FQIA"); idx != -1 {
 			// Extract suffix after "FQIA" + 4 char type indicator (e.g., "ERgS", "EhgU")
 			suffixStart := idx + 8
-			if suffixStart < len(messageWAMID) {
+			// A short suffix would match unrelated messages, and the suffix
+			// comes from the webhook, so its LIKE wildcards are escaped.
+			if len(messageWAMID)-suffixStart >= minReactionWAMIDSuffix {
 				suffix := messageWAMID[suffixStart:]
-				if err := a.DB.Where("whats_app_message_id LIKE ? AND organization_id = ?", "%"+suffix, account.OrganizationID).First(&message).Error; err != nil {
+				if err := a.DB.Where("whats_app_message_id LIKE ? ESCAPE '\\' AND organization_id = ?", "%"+escapeLike(suffix), account.OrganizationID).First(&message).Error; err != nil {
 					a.Log.Warn("Message not found for reaction", "wamid", messageWAMID, "suffix", suffix)
 					return
 				}

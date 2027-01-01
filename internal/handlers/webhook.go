@@ -199,8 +199,12 @@ func (a *App) WebhookHandler(r *fastglue.Request) error {
 			// the number is not a known account: its handlers look records
 			// up by message or call ID alone, so an unknown number would let
 			// an unsigned request change another tenant's data.
-			account := auth.byPhone[change.Value.Metadata.PhoneNumberID]
-			if account == nil {
+			// accounts are the ones the signature proves for this number,
+			// oldest first. Events that create records (incoming messages,
+			// calls, contacts) go to the first; events about an existing
+			// message or call are matched against all of them.
+			accounts := auth.byPhone[change.Value.Metadata.PhoneNumberID]
+			if len(accounts) == 0 {
 				// Fields without a phone number ID (account_update and the
 				// like) were never handled; only warn for an unknown number.
 				if change.Value.Metadata.PhoneNumberID != "" {
@@ -211,6 +215,7 @@ func (a *App) WebhookHandler(r *fastglue.Request) error {
 				}
 				continue
 			}
+			account := accounts[0]
 
 			// Handle user preferences (marketing opt-out/in)
 			if change.Field == "user_preferences" {
@@ -235,7 +240,7 @@ func (a *App) WebhookHandler(r *fastglue.Request) error {
 						"has_sdp", call.Session != nil && call.Session.SDP != "",
 						"phone_number_id", phoneNumberID,
 					)
-					a.processCallWebhook(account, call)
+					a.processCallWebhook(accounts, call)
 				}
 
 				// Business-initiated call status webhooks (RINGING/ACCEPTED/REJECTED)
@@ -248,7 +253,7 @@ func (a *App) WebhookHandler(r *fastglue.Request) error {
 						"call_id", status.ID,
 						"status", status.Status,
 					)
-					a.processCallStatusWebhook(account, status)
+					a.processCallStatusWebhook(accounts, status)
 				}
 				continue
 			}
@@ -340,7 +345,7 @@ func (a *App) WebhookHandler(r *fastglue.Request) error {
 					"status", status.Status,
 				)
 
-				go a.processStatusUpdate(account, status)
+				go a.processStatusUpdate(accounts, status)
 			}
 		}
 	}
@@ -370,20 +375,35 @@ func (a *App) processIncomingMessage(account *models.WhatsAppAccount, msg Incomi
 	a.processIncomingMessageFull(account, msg, profileName)
 }
 
-func (a *App) processStatusUpdate(account *models.WhatsAppAccount, status WebhookStatus) {
+// processStatusUpdate applies a message status to the message of one of the
+// given accounts' organizations. accounts are the ones the webhook's
+// signature proves for the phone number; it must not be empty.
+func (a *App) processStatusUpdate(accounts []*models.WhatsAppAccount, status WebhookStatus) {
 	defer func() {
 		if r := recover(); r != nil {
-			a.Log.Error("Panic recovered in processStatusUpdate", "panic", r, "account", account.Name, "status_id", status.ID)
+			a.Log.Error("Panic recovered in processStatusUpdate", "panic", r, "status_id", status.ID)
 		}
 	}()
+	if len(accounts) == 0 {
+		return
+	}
 
 	messageID := status.ID
 	statusValue := status.Status
 
-	a.Log.Info("Processing status update", "message_id", messageID, "status", statusValue, "account", account.Name)
+	a.Log.Info("Processing status update", "message_id", messageID, "status", statusValue, "account", accounts[0].Name)
 
 	// Update messages table - this also handles campaign stats via incrementCampaignStat
-	a.updateAccountMessageStatus(account, messageID, statusValue, status.Errors)
+	a.updateAccountMessageStatus(accountOrgIDs(accounts), messageID, statusValue, status.Errors)
+}
+
+// accountOrgIDs returns the organization IDs of the accounts.
+func accountOrgIDs(accounts []*models.WhatsAppAccount) []uuid.UUID {
+	ids := make([]uuid.UUID, 0, len(accounts))
+	for _, account := range accounts {
+		ids = append(ids, account.OrganizationID)
+	}
+	return ids
 }
 
 // statusPriority returns the priority of a status (higher = more progressed)
@@ -410,15 +430,23 @@ func (a *App) updateMessageStatus(whatsappMsgID, statusValue string, errors []We
 }
 
 // updateAccountMessageStatus is updateMessageStatus limited to the messages
-// of the account's organization, as a webhook may only change its own
-// tenant's messages. (Not by account name: renaming an account does not
-// rename its existing messages.) A nil account matches any message.
-func (a *App) updateAccountMessageStatus(account *models.WhatsAppAccount, whatsappMsgID, statusValue string, errors []WebhookStatusError) {
+// of the given organizations, as a webhook may only change its own tenant's
+// messages. (Not by account name: renaming an account does not rename its
+// existing messages.) A nil orgIDs matches any message.
+func (a *App) updateAccountMessageStatus(orgIDs []uuid.UUID, whatsappMsgID, statusValue string, errors []WebhookStatusError) {
+	// Messages that were never sent (a failed send, a pending campaign
+	// recipient) have an empty WhatsApp message ID. A status without an ID
+	// must not match them.
+	if whatsappMsgID == "" {
+		a.Log.Warn("Ignoring status update without a message ID", "status", statusValue)
+		return
+	}
+
 	// Find the message by WhatsApp message ID
 	var message models.Message
 	query := a.DB.Where("whats_app_message_id = ?", whatsappMsgID)
-	if account != nil {
-		query = query.Where("organization_id = ?", account.OrganizationID)
+	if orgIDs != nil {
+		query = query.Where("organization_id IN ?", orgIDs)
 	}
 	result := query.First(&message)
 	if result.Error != nil {
@@ -619,9 +647,10 @@ func (a *App) applyTemplateStatusUpdate(accounts []models.WhatsAppAccount, event
 
 // webhookAuth is what a verified webhook request may act on.
 type webhookAuth struct {
-	// byPhone maps each phone number ID the payload names to its account.
+	// byPhone maps each phone number ID the payload names to the accounts
+	// the signature proves for it, oldest first (see webhookAccountsForPhone).
 	// A per-number change whose phone number ID is not here is not processed.
-	byPhone map[string]*models.WhatsAppAccount
+	byPhone map[string][]*models.WhatsAppAccount
 	// byWABA maps each WABA ID (entry.id) of a template status update to the
 	// accounts the update may change.
 	byWABA map[string][]models.WhatsAppAccount
@@ -645,92 +674,100 @@ func signedBy(account *models.WhatsAppAccount, body, signature []byte) bool {
 //
 //   - A per-number change (messages, statuses, calls, preferences,
 //     coexistence events) is processed only for a known phone number ID,
-//     and only for the account webhookAccountForPhone picks. Every phone
+//     and only for the accounts webhookAccountsForPhone returns. Every phone
 //     number ID in the payload is checked, not only the first, so a request
 //     signed with one tenant's secret cannot carry events for another
 //     tenant's number.
 //   - A template status update (no phone number ID) is routed by WABA ID,
 //     which several accounts may share. It is applied only to the accounts
-//     the signature proves, plus accounts without an App Secret. The request
-//     is refused only when it names accounts with an App Secret and proves
-//     none of them, so one tenant entering another's WABA ID with a wrong
-//     secret cannot block that tenant's updates.
+//     the signature proves, plus accounts without an App Secret.
+//
+// Meta batches the events of every number of an app into one request, so a
+// number or WABA the signature does not prove is left out and only its
+// changes are skipped. The request is refused only when that leaves nothing
+// to act on: one account with a wrong App Secret must not block the events
+// of the others in the same request.
 func (a *App) authorizeWebhook(body, signature []byte, payload *WebhookPayload) (*webhookAuth, int) {
 	auth := &webhookAuth{
-		byPhone: make(map[string]*models.WhatsAppAccount),
+		byPhone: make(map[string][]*models.WhatsAppAccount),
 		byWABA:  make(map[string][]models.WhatsAppAccount),
 	}
+	refused := false
+	seenPhone := make(map[string]bool)
+	seenWABA := make(map[string]bool)
 	for _, entry := range payload.Entry {
 		for _, change := range entry.Changes {
 			if change.Field == "message_template_status_update" {
-				if _, done := auth.byWABA[entry.ID]; done || entry.ID == "" {
+				if entry.ID == "" || seenWABA[entry.ID] {
 					continue
 				}
+				seenWABA[entry.ID] = true
 				var accounts []models.WhatsAppAccount
 				if err := a.DB.Where("business_id = ?", entry.ID).Find(&accounts).Error; err != nil {
 					a.Log.Error("Failed to look up accounts for webhook signature check", "error", err, "waba_id", entry.ID)
 					return nil, fasthttp.StatusInternalServerError
 				}
 				allowed := make([]models.WhatsAppAccount, 0, len(accounts))
-				withSecret := 0
 				for i := range accounts {
 					a.decryptAccountSecrets(&accounts[i])
-					if accounts[i].AppSecret != "" {
-						withSecret++
-					}
 					if signedBy(&accounts[i], body, signature) {
 						allowed = append(allowed, accounts[i])
 					} else {
 						a.Log.Warn("Webhook signature does not match account, skipping it", "account", accounts[i].Name, "waba_id", entry.ID)
 					}
 				}
-				if withSecret > 0 && len(allowed) == len(accounts)-withSecret {
-					a.Log.Warn("Rejected template status webhook: signature matches no account", "waba_id", entry.ID)
-					return nil, fasthttp.StatusForbidden
+				// Refuse only when no account may take the update. An
+				// account without an App Secret still takes it when another
+				// account of the WABA has a secret that does not match, so
+				// a tenant entering this WABA ID with a wrong secret cannot
+				// block the update.
+				if len(accounts) > 0 && len(allowed) == 0 {
+					a.Log.Warn("Template status webhook signature matches no account", "waba_id", entry.ID)
+					refused = true
+					continue
 				}
-				auth.byWABA[entry.ID] = allowed
+				if len(allowed) > 0 {
+					auth.byWABA[entry.ID] = allowed
+				}
 				continue
 			}
 
 			phoneNumberID := change.Value.Metadata.PhoneNumberID
-			if phoneNumberID == "" {
+			if phoneNumberID == "" || seenPhone[phoneNumberID] {
 				continue
 			}
-			if _, done := auth.byPhone[phoneNumberID]; done {
-				continue
-			}
-			account, refuse := a.webhookAccountForPhone(phoneNumberID, body, signature)
-			if refuse != 0 {
+			seenPhone[phoneNumberID] = true
+			accounts, refuse := a.webhookAccountsForPhone(phoneNumberID, body, signature)
+			switch {
+			case refuse == fasthttp.StatusForbidden:
+				refused = true
+			case refuse != 0:
 				return nil, refuse
-			}
-			if account != nil {
-				auth.byPhone[phoneNumberID] = account
+			case len(accounts) > 0:
+				auth.byPhone[phoneNumberID] = accounts
 			}
 		}
+	}
+	if refused && len(auth.byPhone) == 0 && len(auth.byWABA) == 0 {
+		return nil, fasthttp.StatusForbidden
 	}
 	return auth, 0
 }
 
-// webhookAccountForPhone returns the account a per-number change is for, or
-// nil for an unknown phone number ID. A phone number ID is unique only per
-// organization, so several accounts may have it. The account the signature
-// proves is used; only when it proves none is an account without an App
-// Secret used, so an unverified account never takes another account's
-// signed webhooks. When every account with the ID has an App Secret and
-// none matches, the request is refused.
+// webhookAccountsForPhone returns the accounts a per-number change is for,
+// oldest first, or none for an unknown phone number ID. Accounts of
+// different organizations may have the same phone number ID: new ones are
+// refused (see phoneIDUsedByAnotherOrg), but older data can hold them. The
+// accounts the signature proves are returned; only when it proves none are
+// the accounts without an App Secret returned, so an unverified account
+// never takes another account's signed webhooks. When every account with
+// the ID has an App Secret and none matches, 403 is returned.
 //
-// This cannot protect an owner that has no (working) App Secret: Meta signs
-// every request, so its traffic proves no account here, and another
-// organization's account without a secret and the same phone number ID may
-// receive it. Only refusing a phone number ID that another organization
-// already uses, when an account is created or updated, closes that.
-func (a *App) webhookAccountForPhone(phoneNumberID string, body, signature []byte) (*models.WhatsAppAccount, int) {
-	// Fast path: the cached account is proven by the signature.
-	if account, err := a.getWhatsAppAccountCached(phoneNumberID); err == nil &&
-		account.AppSecret != "" && signedBy(account, body, signature) {
-		return account, 0
-	}
-
+// The accounts are always read from the database in creation order, not
+// from the per-phone cache, so that the first is the oldest. Events that
+// create records go to the first account only; the first to connect a
+// number is taken to be its owner.
+func (a *App) webhookAccountsForPhone(phoneNumberID string, body, signature []byte) ([]*models.WhatsAppAccount, int) {
 	var accounts []models.WhatsAppAccount
 	if err := a.DB.Where("phone_id = ?", phoneNumberID).Order("created_at ASC, id ASC").Find(&accounts).Error; err != nil {
 		a.Log.Error("Failed to look up accounts for webhook signature check", "error", err, "phone_id", phoneNumberID)
@@ -739,24 +776,36 @@ func (a *App) webhookAccountForPhone(phoneNumberID string, body, signature []byt
 	if len(accounts) == 0 {
 		return nil, 0 // unknown number: its changes are skipped
 	}
-	var unverified *models.WhatsAppAccount
+	var proven, unverified []*models.WhatsAppAccount
 	for i := range accounts {
 		a.decryptAccountSecrets(&accounts[i])
-		if accounts[i].AppSecret == "" {
-			if unverified == nil {
-				unverified = &accounts[i]
-			}
-			continue
-		}
-		if signedBy(&accounts[i], body, signature) {
-			return &accounts[i], 0
+		switch {
+		case accounts[i].AppSecret == "":
+			unverified = append(unverified, &accounts[i])
+		case signedBy(&accounts[i], body, signature):
+			proven = append(proven, &accounts[i])
 		}
 	}
-	if unverified != nil {
+	if len(proven) > 0 {
+		return proven, 0
+	}
+	if len(unverified) > 0 {
 		return unverified, 0
 	}
-	a.Log.Warn("Rejected webhook: signature does not match account", "phone_id", phoneNumberID, "signed", len(signature) > 0)
+	a.Log.Warn("Webhook signature does not match account", "phone_id", phoneNumberID, "signed", len(signature) > 0)
 	return nil, fasthttp.StatusForbidden
+}
+
+// phoneIDUsedByAnotherOrg reports whether an account of another organization
+// already has the phone number ID. Webhooks are routed by phone number ID,
+// so a second organization claiming the same ID could receive the first
+// one's messages; account create and update refuse it.
+func (a *App) phoneIDUsedByAnotherOrg(phoneID string, orgID uuid.UUID) (bool, error) {
+	var count int64
+	err := a.DB.Model(&models.WhatsAppAccount{}).
+		Where("phone_id = ? AND organization_id <> ?", phoneID, orgID).
+		Count(&count).Error
+	return count > 0, err
 }
 
 // verifyWebhookSignature verifies the X-Hub-Signature-256 header from Meta.
