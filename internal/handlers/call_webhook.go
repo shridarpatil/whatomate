@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/shridarpatil/whatomate/internal/calling"
 	"github.com/shridarpatil/whatomate/internal/contactutil"
 	"github.com/shridarpatil/whatomate/internal/models"
 	"github.com/shridarpatil/whatomate/internal/websocket"
@@ -16,7 +17,16 @@ import (
 
 // processCallWebhook handles a call webhook event for both incoming and outgoing calls.
 // It creates/updates the CallLog and delegates to the CallManager for WebRTC handling.
-func (a *App) processCallWebhook(phoneNumberID string, call any) {
+//
+// accounts are the ones the webhook's signature proves for the phone number,
+// oldest first; it must not be empty. An event for an existing call is
+// matched against all of them, and a new incoming call goes to the first.
+func (a *App) processCallWebhook(accounts []*models.WhatsAppAccount, call any) {
+	if len(accounts) == 0 {
+		return
+	}
+	account := accounts[0]
+
 	// The webhook handler passes an anonymous struct. Convert via JSON round-trip.
 	type callEvent struct {
 		ID         string `json:"id"`
@@ -63,9 +73,22 @@ func (a *App) processCallWebhook(phoneNumberID string, call any) {
 			"call_id", ce.ID, "payload", ce.BizOpaqueCallbackData)
 	}
 
-	// Check if this call_id belongs to an existing outgoing session
+	// Call logs that have no WhatsApp call ID yet store an empty one; an
+	// event without an ID must not match them.
+	if ce.ID == "" {
+		a.Log.Warn("Ignoring call webhook without a call ID", "event", ce.Event)
+		return
+	}
+
+	// Check if this call_id belongs to an existing session. A webhook may
+	// only act on its own accounts' calls: sessions are keyed by call ID
+	// alone, so check the session's organization before using it.
 	if a.CallManager != nil {
 		session := a.CallManager.GetSession(ce.ID)
+		if session != nil && !callSessionBelongsTo(session, accounts) {
+			a.Log.Warn("Ignoring call webhook for another account's call", "call_id", ce.ID, "account", account.Name)
+			return
+		}
 		if session != nil && session.Direction == models.CallDirectionOutgoing {
 			sdp := ""
 			if ce.Session != nil {
@@ -79,18 +102,11 @@ func (a *App) processCallWebhook(phoneNumberID string, call any) {
 	// Handle business-initiated events when session is already cleaned up
 	// (e.g., terminate webhook arrives after PeerConnection closed)
 	if ce.Direction == "BUSINESS_INITIATED" {
-		a.handleOrphanedOutgoingCallEvent(ce.ID, ce.Event, ce.Duration)
+		a.handleOrphanedOutgoingCallEvent(accounts, ce.ID, ce.Event, ce.Duration)
 		return
 	}
 
 	// --- Incoming call flow ---
-
-	// Look up the WhatsApp account
-	account, err := a.getWhatsAppAccountCached(phoneNumberID)
-	if err != nil {
-		a.Log.Error("Failed to find WhatsApp account for call", "error", err, "phone_id", phoneNumberID)
-		return
-	}
 
 	// Skip if phone number is missing (username user — BSUID-only calling not yet supported)
 	if ce.From == "" {
@@ -346,10 +362,14 @@ func (a *App) getOrCreateCallLog(account *models.WhatsAppAccount, contact *model
 // handleOrphanedOutgoingCallEvent handles business-initiated call webhooks
 // when the session has already been cleaned up (e.g., terminate arrives after
 // PeerConnection closed). Updates the call log and broadcasts WebSocket events.
-func (a *App) handleOrphanedOutgoingCallEvent(callID, event string, duration int) {
+func (a *App) handleOrphanedOutgoingCallEvent(accounts []*models.WhatsAppAccount, callID, event string, duration int) {
+	if callID == "" || len(accounts) == 0 {
+		return
+	}
+
 	// Find the call log by WhatsApp call ID
 	var callLog models.CallLog
-	if err := a.DB.Where("whatsapp_call_id = ?", callID).First(&callLog).Error; err != nil {
+	if err := a.DB.Where("whatsapp_call_id = ? AND organization_id IN ?", callID, accountOrgIDs(accounts)).First(&callLog).Error; err != nil {
 		a.Log.Debug("No call log found for orphaned outgoing event", "call_id", callID, "event", event)
 		return
 	}
@@ -392,8 +412,8 @@ func (a *App) handleOrphanedOutgoingCallEvent(callID, event string, duration int
 
 // processCallStatusWebhook handles business-initiated call status webhooks
 // (RINGING, ACCEPTED, REJECTED) that arrive in the statuses array under field="calls".
-func (a *App) processCallStatusWebhook(status WebhookStatus) {
-	if a.CallManager == nil {
+func (a *App) processCallStatusWebhook(accounts []*models.WhatsAppAccount, status WebhookStatus) {
+	if a.CallManager == nil || status.ID == "" || len(accounts) == 0 {
 		return
 	}
 
@@ -411,6 +431,10 @@ func (a *App) processCallStatusWebhook(status WebhookStatus) {
 		return
 	}
 
+	if session := a.CallManager.GetSession(status.ID); session == nil || !callSessionBelongsTo(session, accounts) {
+		a.Log.Warn("Ignoring call status for a call this account does not have", "call_id", status.ID, "account", accounts[0].Name)
+		return
+	}
 	a.CallManager.HandleOutgoingCallWebhook(status.ID, event, "")
 }
 
@@ -424,13 +448,7 @@ type CallPermissionReplyData struct {
 
 // processCallPermissionReply handles the call_permission_reply interactive webhook.
 // Updates the CallPermission record in the DB when the user accepts or rejects.
-func (a *App) processCallPermissionReply(phoneNumberID, fromPhone string, reply *CallPermissionReplyData) {
-	account, err := a.getWhatsAppAccountCached(phoneNumberID)
-	if err != nil {
-		a.Log.Error("Failed to find account for call permission reply", "error", err)
-		return
-	}
-
+func (a *App) processCallPermissionReply(account *models.WhatsAppAccount, fromPhone string, reply *CallPermissionReplyData) {
 	// Find the most recent pending permission for this contact
 	var contact models.Contact
 	if err := a.DB.Where("organization_id = ? AND phone_number = ?", account.OrganizationID, fromPhone).
@@ -673,4 +691,19 @@ func (a *App) broadcastCallEvent(orgID uuid.UUID, eventType string, payload map[
 		Type:    eventType,
 		Payload: payload,
 	})
+}
+
+// callSessionBelongsTo reports whether a call session is a call of one of
+// the accounts' organizations. Sessions are keyed by WhatsApp call ID alone,
+// so a webhook must not act on a session of another tenant. The session's
+// account name is not compared: it is captured when the call starts, and
+// renaming the account during the call must not cut the call off from its
+// webhooks.
+func callSessionBelongsTo(session *calling.CallSession, accounts []*models.WhatsAppAccount) bool {
+	for _, account := range accounts {
+		if session.OrganizationID == account.OrganizationID {
+			return true
+		}
+	}
+	return false
 }

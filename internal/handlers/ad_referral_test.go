@@ -100,7 +100,7 @@ func TestProcessIncomingMessage_StoresAdReferral(t *testing.T) {
 	app, _, account, contact := newAdReferralTestApp(t)
 	msg := adMessage(t, contact.PhoneNumber, testCtwaClid)
 
-	app.processIncomingMessageFull(account.PhoneID, msg, "Sheena Nelson")
+	app.processIncomingMessageFull(account, msg, "Sheena Nelson")
 	app.WaitForBackgroundTasks()
 
 	// The message keeps Meta's referral object as it arrived.
@@ -154,7 +154,7 @@ func TestProcessIncomingMessage_WebhookIncludesAdReferral(t *testing.T) {
 	}).Error)
 
 	msg := adMessage(t, contact.PhoneNumber, testCtwaClid)
-	app.processIncomingMessageFull(account.PhoneID, msg, "Sheena Nelson")
+	app.processIncomingMessageFull(account, msg, "Sheena Nelson")
 	app.WaitForBackgroundTasks()
 
 	mu.Lock()
@@ -181,7 +181,7 @@ func TestProcessIncomingMessage_StoresAdReferralWithoutClickID(t *testing.T) {
 	app, _, account, contact := newAdReferralTestApp(t)
 	msg := adMessage(t, contact.PhoneNumber, "")
 
-	app.processIncomingMessageFull(account.PhoneID, msg, "Sheena Nelson")
+	app.processIncomingMessageFull(account, msg, "Sheena Nelson")
 	app.WaitForBackgroundTasks()
 
 	message := findIncomingMessage(t, app, msg.ID)
@@ -229,7 +229,7 @@ func TestProcessIncomingMessage_NoReferralLeavesMetadataAlone(t *testing.T) {
 		"text": {"body": "Hello"}
 	}`), &msg))
 
-	app.processIncomingMessageFull(account.PhoneID, msg, "Sheena Nelson")
+	app.processIncomingMessageFull(account, msg, "Sheena Nelson")
 	app.WaitForBackgroundTasks()
 
 	message := findIncomingMessage(t, app, msg.ID)
@@ -259,8 +259,8 @@ func TestProcessIncomingMessage_OlderAdReferralDoesNotReplaceNewer(t *testing.T)
 	older := adMessage(t, contact.PhoneNumber, "clid-older")
 	older.Timestamp = "1750275000"
 
-	app.processIncomingMessageFull(account.PhoneID, newer, "Sheena Nelson")
-	app.processIncomingMessageFull(account.PhoneID, older, "Sheena Nelson")
+	app.processIncomingMessageFull(account, newer, "Sheena Nelson")
+	app.processIncomingMessageFull(account, older, "Sheena Nelson")
 	app.WaitForBackgroundTasks()
 
 	updated := reloadContact(t, app, contact.ID)
@@ -297,7 +297,7 @@ func TestProcessIncomingMessage_AdReferralWithNULIsSaved(t *testing.T) {
 	var msg IncomingTextMessage
 	require.NoError(t, json.Unmarshal(raw, &msg))
 
-	app.processIncomingMessageFull(account.PhoneID, msg, "Sheena Nelson")
+	app.processIncomingMessageFull(account, msg, "Sheena Nelson")
 	app.WaitForBackgroundTasks()
 
 	message := findIncomingMessage(t, app, msg.ID)

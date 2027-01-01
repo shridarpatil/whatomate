@@ -144,10 +144,12 @@ func TestApp_CreateAccount_Success(t *testing.T) {
 	app := newTestApp(t)
 	org := testutil.CreateTestOrganization(t, app.DB)
 	user := createAdminUser(t, app, org.ID)
+	// Unique: a phone ID that another organization has is refused.
+	phoneID := "phone-" + uuid.New().String()[:8]
 
 	req := testutil.NewJSONRequest(t, map[string]any{
 		"name":         "My WhatsApp Account",
-		"phone_id":     "123456789",
+		"phone_id":     phoneID,
 		"business_id":  "987654321",
 		"access_token": "test-access-token",
 	})
@@ -163,7 +165,7 @@ func TestApp_CreateAccount_Success(t *testing.T) {
 	err = json.Unmarshal(testutil.GetResponseBody(req), &resp)
 	require.NoError(t, err)
 	assert.Equal(t, "My WhatsApp Account", resp.Data.Name)
-	assert.Equal(t, "123456789", resp.Data.PhoneID)
+	assert.Equal(t, phoneID, resp.Data.PhoneID)
 	assert.Equal(t, "987654321", resp.Data.BusinessID)
 	assert.Equal(t, "active", resp.Data.Status)
 	assert.Equal(t, "v21.0", resp.Data.APIVersion) // default version
@@ -181,7 +183,7 @@ func TestApp_CreateAccount_WithOptionalFields(t *testing.T) {
 
 	req := testutil.NewJSONRequest(t, map[string]any{
 		"name":                 "Full Account",
-		"phone_id":             "111222333",
+		"phone_id":             "phone-" + uuid.New().String()[:8],
 		"business_id":          "444555666",
 		"access_token":         "my-token",
 		"app_id":               "my-app-id",
@@ -390,10 +392,11 @@ func TestApp_UpdateAccount_Success(t *testing.T) {
 	org := testutil.CreateTestOrganization(t, app.DB)
 	user := createAdminUser(t, app, org.ID)
 	account := testutil.CreateTestWhatsAppAccount(t, app.DB, org.ID)
+	newPhoneID := "phone-" + uuid.New().String()[:8]
 
 	req := testutil.NewJSONRequest(t, map[string]any{
 		"name":              "Updated Account Name",
-		"phone_id":          "new-phone-id",
+		"phone_id":          newPhoneID,
 		"business_id":       "new-business-id",
 		"access_token":      "new-access-token",
 		"api_version":       "v20.0",
@@ -413,7 +416,7 @@ func TestApp_UpdateAccount_Success(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, account.ID, resp.Data.ID)
 	assert.Equal(t, "Updated Account Name", resp.Data.Name)
-	assert.Equal(t, "new-phone-id", resp.Data.PhoneID)
+	assert.Equal(t, newPhoneID, resp.Data.PhoneID)
 	assert.Equal(t, "new-business-id", resp.Data.BusinessID)
 	assert.Equal(t, "v20.0", resp.Data.APIVersion)
 	assert.True(t, resp.Data.AutoReadReceipt)
@@ -423,7 +426,7 @@ func TestApp_UpdateAccount_Success(t *testing.T) {
 	var updated models.WhatsAppAccount
 	require.NoError(t, app.DB.Where("id = ?", account.ID).First(&updated).Error)
 	assert.Equal(t, "Updated Account Name", updated.Name)
-	assert.Equal(t, "new-phone-id", updated.PhoneID)
+	assert.Equal(t, newPhoneID, updated.PhoneID)
 	updated.DecryptSecrets(app.Config.App.EncryptionKey)
 	assert.Equal(t, "new-access-token", updated.AccessToken)
 }
@@ -586,4 +589,44 @@ func TestApp_DeleteAccount_CrossOrgIsolation(t *testing.T) {
 	var count int64
 	app.DB.Model(&models.WhatsAppAccount{}).Where("id = ?", account.ID).Count(&count)
 	assert.Equal(t, int64(1), count)
+}
+
+// Webhooks are routed by phone number ID, so a phone number ID that an
+// account of another organization has is refused on create and on update.
+func TestApp_Account_PhoneIDOfAnotherOrganizationRefused(t *testing.T) {
+	t.Parallel()
+
+	app := newTestApp(t)
+	victimOrg := testutil.CreateTestOrganization(t, app.DB)
+	victim := testutil.CreateTestWhatsAppAccount(t, app.DB, victimOrg.ID)
+	org := testutil.CreateTestOrganization(t, app.DB)
+	user := createAdminUser(t, app, org.ID)
+
+	req := testutil.NewJSONRequest(t, map[string]any{
+		"name":         "Taken",
+		"phone_id":     victim.PhoneID,
+		"business_id":  "987654321",
+		"access_token": "test-access-token",
+	})
+	testutil.SetAuthContext(req, org.ID, user.ID)
+	require.NoError(t, app.CreateAccount(req))
+	assert.Equal(t, fasthttp.StatusConflict, testutil.GetResponseStatusCode(req))
+
+	own := testutil.CreateTestWhatsAppAccount(t, app.DB, org.ID)
+	req = testutil.NewJSONRequest(t, map[string]any{"phone_id": victim.PhoneID})
+	testutil.SetAuthContext(req, org.ID, user.ID)
+	testutil.SetPathParam(req, "id", own.ID.String())
+	require.NoError(t, app.UpdateAccount(req))
+	assert.Equal(t, fasthttp.StatusConflict, testutil.GetResponseStatusCode(req))
+
+	var got models.WhatsAppAccount
+	require.NoError(t, app.DB.First(&got, own.ID).Error)
+	assert.Equal(t, own.PhoneID, got.PhoneID)
+
+	// An update that keeps the account's own phone number ID still works.
+	req = testutil.NewJSONRequest(t, map[string]any{"name": "renamed-" + own.Name, "phone_id": own.PhoneID})
+	testutil.SetAuthContext(req, org.ID, user.ID)
+	testutil.SetPathParam(req, "id", own.ID.String())
+	require.NoError(t, app.UpdateAccount(req))
+	assert.Equal(t, fasthttp.StatusOK, testutil.GetResponseStatusCode(req))
 }

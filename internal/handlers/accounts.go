@@ -102,6 +102,10 @@ func (a *App) CreateAccount(r *fastglue.Request) error {
 		return r.SendErrorEnvelope(fasthttp.StatusBadRequest, "Name, phone_id, business_id, and access_token are required", nil, "")
 	}
 
+	if refused := a.refusePhoneIDOfAnotherOrg(r, req.PhoneID, orgID); refused != nil {
+		return refused()
+	}
+
 	// Generate webhook verify token if not provided
 	webhookVerifyToken := req.WebhookVerifyToken
 	if webhookVerifyToken == "" {
@@ -214,7 +218,10 @@ func (a *App) UpdateAccount(r *fastglue.Request) error {
 	if req.AppID != "" {
 		account.AppID = req.AppID
 	}
-	if req.PhoneID != "" {
+	if req.PhoneID != "" && req.PhoneID != account.PhoneID {
+		if refused := a.refusePhoneIDOfAnotherOrg(r, req.PhoneID, orgID); refused != nil {
+			return refused()
+		}
 		account.PhoneID = req.PhoneID
 	}
 	if req.BusinessID != "" {
@@ -617,6 +624,10 @@ func (a *App) ExchangeToken(r *fastglue.Request) error {
 		return r.SendErrorEnvelope(fasthttp.StatusBadRequest, err.Error(), nil, "")
 	}
 
+	if refused := a.refusePhoneIDOfAnotherOrg(r, phoneID, orgID); refused != nil {
+		return refused()
+	}
+
 	// 3. We can now create/update the account
 	account, phoneInfo, existingAccount, oldAccount, err := a.createOrUpdateAccount(ctx, orgID, phoneID, wabaID, name, req.WebhookVerifyToken, accessToken, appSecret)
 	if err != nil {
@@ -982,4 +993,24 @@ func (a *App) defaultAPIVersion() string {
 func (a *App) encryptAccountSecrets(account *models.WhatsAppAccount) error {
 	return crypto.EncryptFields(a.Config.App.EncryptionKey,
 		&account.AccessToken, &account.AppSecret, &account.Pin)
+}
+
+// refusePhoneIDOfAnotherOrg returns nil when the organization may use the
+// phone number ID, or the error response to send when an account of another
+// organization already has it (see phoneIDUsedByAnotherOrg).
+func (a *App) refusePhoneIDOfAnotherOrg(r *fastglue.Request, phoneID string, orgID uuid.UUID) func() error {
+	used, err := a.phoneIDUsedByAnotherOrg(phoneID, orgID)
+	if err != nil {
+		a.Log.Error("Failed to check phone number ID", "error", err, "phone_id", phoneID)
+		return func() error {
+			return r.SendErrorEnvelope(fasthttp.StatusInternalServerError, "Failed to check phone number ID", nil, "")
+		}
+	}
+	if !used {
+		return nil
+	}
+	a.Log.Warn("Refused a phone number ID that another organization uses", "phone_id", phoneID, "organization_id", orgID)
+	return func() error {
+		return r.SendErrorEnvelope(fasthttp.StatusConflict, "This phone number ID is already connected to another organization", nil, "")
+	}
 }

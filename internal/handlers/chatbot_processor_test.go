@@ -874,7 +874,7 @@ func TestProcessMarketingPreference_ByBSUID(t *testing.T) {
 	contact := testutil.CreateTestContact(t, app.DB, org.ID)
 	require.NoError(t, app.DB.Model(contact).Update("bs_uid", "IN.bsuid456").Error)
 
-	app.processMarketingPreference(account.PhoneID, "", "IN.bsuid456", "stop")
+	app.processMarketingPreference(account, "", "IN.bsuid456", "stop")
 
 	var reloaded models.Contact
 	require.NoError(t, app.DB.First(&reloaded, "id = ?", contact.ID).Error)
@@ -929,7 +929,7 @@ func TestProcessIncomingMessage_FlowSubmissionKeepsAnswers(t *testing.T) {
 		}
 	}`), &msg))
 
-	app.processIncomingMessageFull(account.PhoneID, msg, "Asha")
+	app.processIncomingMessageFull(account, msg, "Asha")
 	app.WaitForBackgroundTasks()
 
 	var saved models.Message

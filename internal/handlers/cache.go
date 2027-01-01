@@ -233,7 +233,9 @@ func (a *App) getWhatsAppAccountCached(phoneID string) (*models.WhatsAppAccount,
 
 	// Cache miss - fetch from database
 	var account models.WhatsAppAccount
-	if err := a.DB.Where("phone_id = ?", phoneID).First(&account).Error; err != nil {
+	// Oldest first, as the webhook handler picks (webhookAccountsForPhone),
+	// in case accounts of several organizations have the phone ID.
+	if err := a.DB.Where("phone_id = ?", phoneID).Order("created_at ASC, id ASC").First(&account).Error; err != nil {
 		return nil, err
 	}
 
