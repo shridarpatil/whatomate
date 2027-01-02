@@ -3,6 +3,7 @@ import { computed } from 'vue'
 import type { ChatNode } from '@/services/api'
 import { useTeamsStore } from '@/stores/teams'
 import { Trash2, Plus } from '@/lib/icons'
+import type { ButtonChange } from '@/lib/buttonEdges'
 
 const props = defineProps<{
   node: ChatNode
@@ -11,7 +12,9 @@ const props = defineProps<{
 }>()
 
 const emit = defineEmits<{
-  'update:node': [node: ChatNode]
+  // buttonChange says what happened to the button list, so the flow builder
+  // can keep each button's edge with it while its id is edited (#441).
+  'update:node': [node: ChatNode, buttonChange?: ButtonChange]
   'delete': []
 }>()
 
@@ -25,11 +28,11 @@ function val(e: Event): string {
   return (e.target as HTMLInputElement).value
 }
 
-function updateConfig(key: string, value: any) {
+function updateConfig(key: string, value: any, buttonChange?: ButtonChange) {
   emit('update:node', {
     ...props.node,
     config: { ...props.node.config, [key]: value },
-  })
+  }, buttonChange)
 }
 
 function updateLabel(label: string) {
@@ -93,33 +96,33 @@ function addReplyButton() {
   const buttons = [...(config.value.buttons || [])]
   const id = `btn_${Date.now()}_${buttons.length}`
   buttons.push({ id, title: '', type: 'reply' })
-  updateConfig('buttons', buttons)
+  updateConfig('buttons', buttons, { op: 'add' })
 }
 
 function addUrlButton() {
   const buttons = [...(config.value.buttons || [])]
   const id = `btn_${Date.now()}_${buttons.length}`
   buttons.push({ id, title: '', type: 'url', url: '' })
-  updateConfig('buttons', buttons)
+  updateConfig('buttons', buttons, { op: 'add' })
 }
 
 function addPhoneButton() {
   const buttons = [...(config.value.buttons || [])]
   const id = `btn_${Date.now()}_${buttons.length}`
   buttons.push({ id, title: '', type: 'phone', phone_number: '' })
-  updateConfig('buttons', buttons)
+  updateConfig('buttons', buttons, { op: 'add' })
 }
 
 function updateButton(idx: number, field: string, value: any) {
   const buttons = [...(config.value.buttons || [])]
   buttons[idx] = { ...buttons[idx], [field]: value }
-  updateConfig('buttons', buttons)
+  updateConfig('buttons', buttons, { op: 'edit', index: idx })
 }
 
 function removeButton(idx: number) {
   const buttons = [...(config.value.buttons || [])]
   buttons.splice(idx, 1)
-  updateConfig('buttons', buttons)
+  updateConfig('buttons', buttons, { op: 'remove', index: idx })
 }
 
 const hasReplyButtons = computed(() =>
@@ -336,7 +339,7 @@ const typeLabel: Record<string, string> = {
         </div>
         <article
           v-for="(btn, idx) in (config.buttons || [])"
-          :key="btn.id || idx"
+          :key="idx"
           class="card p-4 vstack gap-2"
           data-button-config
         >

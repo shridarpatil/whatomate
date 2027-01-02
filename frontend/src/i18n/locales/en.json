@@ -2362,6 +2362,8 @@
   },
   "flowBuilder": {
     "steps": "Steps",
+    "buttonIdNotUnique": "Give this button a unique id before connecting it.",
+    "buttonIdsUnresolved": "A button has an empty or repeated id, so its connection cannot be saved. Give every button a unique id first.",
     "add": "Add",
     "flowSettings": "Flow settings",
     "messagesWebhook": "Messages & Webhook",
