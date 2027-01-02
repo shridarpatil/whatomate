@@ -56,6 +56,7 @@ import { useInfiniteScroll } from '@/composables/useInfiniteScroll'
 import CannedResponsePicker from '@/components/chat/CannedResponsePicker.vue'
 import PreviewButtonGroup from '@/components/chatbot/flow-preview/PreviewButtonGroup.vue'
 import TemplatePicker from '@/components/chat/TemplatePicker.vue'
+import VoiceNotePlayer from '@/components/chat/VoiceNotePlayer.vue'
 import MediaViewerDialog from '@/components/chat/MediaViewerDialog.vue'
 import ContactInfoPanel from '@/components/chat/ContactInfoPanel.vue'
 import ConversationNotes from '@/components/chat/ConversationNotes.vue'
@@ -2132,12 +2133,7 @@ async function sendMediaMessage() {
                     </div>
                     <!-- Audio message -->
                     <div v-else-if="message.message_type === 'audio' && message.media_url" class="mb-2">
-                      <audio
-                        :src="getMediaUrl(message)"
-                        controls
-                        class="w-100"
-                        @error="handleMediaError($event, 'audio')"
-                      />
+                      <VoiceNotePlayer :src="getMediaUrl(message)" />
                     </div>
                     <!-- Document message -->
                     <div v-else-if="message.message_type === 'document' && message.media_url" class="mb-2">
