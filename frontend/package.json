@@ -25,7 +25,7 @@
     "@vue-flow/minimap": "^1.5.4",
     "pinia": "^2.1.7",
     "vue": "^3.5.46",
-    "vue-i18n": "^11.4.18",
+    "vue-i18n": "^11.7.4",
     "vue-router": "^4.2.5"
   },
   "overrides": {
