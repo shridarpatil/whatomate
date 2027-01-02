@@ -339,3 +339,40 @@ func TestApp_ImportData_AssigneeMembership(t *testing.T) {
 	require.NoError(t, app.DB.First(&contact, "organization_id = ? AND phone_number = ?", org.ID, "15550001234").Error)
 	require.Equal(t, &agent.ID, contact.AssignedUserID)
 }
+
+func TestApp_ImportData_ByteOrderMark(t *testing.T) {
+	app := newTestApp(t)
+	org := testutil.CreateTestOrganization(t, app.DB)
+	role := contactsExportRole(t, app.DB, org.ID)
+	user := testutil.CreateTestUser(t, app.DB, org.ID, testutil.WithRoleID(&role.ID))
+
+	// Excel writes a byte order mark at the start of "CSV UTF-8" files.
+	for name, tc := range map[string]struct{ csv, phone string }{
+		"phone number first": {"\ufeffphone_number,profile_name\r\n15550002001,José\r\n", "15550002001"},
+		"name first":         {"\ufeffprofile_name,phone_number\r\nJosé,15550002002\r\n", "15550002002"},
+		"quoted header":      {"\ufeff\"Phone Number\",\"Name\"\r\n\"15550002003\",\"José\"\r\n", "15550002003"},
+		"without the mark":   {"phone_number,profile_name\n15550002004,José\n", "15550002004"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var body bytes.Buffer
+			form := multipart.NewWriter(&body)
+			require.NoError(t, form.WriteField("table", "contacts"))
+			file, err := form.CreateFormFile("file", "contacts.csv")
+			require.NoError(t, err)
+			_, err = file.Write([]byte(tc.csv))
+			require.NoError(t, err)
+			require.NoError(t, form.Close())
+
+			req := testutil.NewRequest(t)
+			req.RequestCtx.Request.Header.SetContentType(form.FormDataContentType())
+			req.RequestCtx.Request.SetBody(body.Bytes())
+			testutil.SetAuthContext(req, org.ID, user.ID)
+			require.NoError(t, app.ImportData(req))
+			require.Equal(t, fasthttp.StatusOK, testutil.GetResponseStatusCode(req), string(testutil.GetResponseBody(req)))
+
+			var contact models.Contact
+			require.NoError(t, app.DB.First(&contact, "organization_id = ? AND phone_number = ?", org.ID, tc.phone).Error)
+			assert.Equal(t, "José", contact.ProfileName)
+		})
+	}
+}

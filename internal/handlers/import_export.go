@@ -1,6 +1,8 @@
 package handlers
 
 import (
+	"bufio"
+	"bytes"
 	"encoding/csv"
 	"encoding/json"
 	"fmt"
@@ -419,8 +421,15 @@ func (a *App) ImportData(r *fastglue.Request) error {
 	const maxCSVSize = 10 << 20
 	limitedReader := io.LimitReader(file, maxCSVSize+1)
 
+	// Excel starts its "CSV UTF-8" files with a byte order mark. Skip it, or it
+	// becomes part of the first column name and that column is not found.
+	content := bufio.NewReader(limitedReader)
+	if bom, _ := content.Peek(3); bytes.Equal(bom, []byte("\xef\xbb\xbf")) {
+		_, _ = content.Discard(3)
+	}
+
 	// Parse CSV
-	reader := csv.NewReader(limitedReader)
+	reader := csv.NewReader(content)
 
 	// Read header
 	header, err := reader.Read()
