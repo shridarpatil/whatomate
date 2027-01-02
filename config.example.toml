@@ -10,6 +10,7 @@ logo_url = ""       # Login page logo URL; empty uses the default icon
 environment = "development"  # development, staging, production
 debug = true
 encryption_key = ""  # AES-256 key for encrypting secrets at rest (32+ chars, required in production)
+disable_registration = false  # true: /register?org=<id> is refused; admins create users
 
 [server]
 host = "0.0.0.0"

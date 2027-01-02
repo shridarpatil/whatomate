@@ -108,6 +108,10 @@ type AppConfig struct {
 	Environment   string `koanf:"environment"` // development, staging, production
 	Debug         bool   `koanf:"debug"`
 	EncryptionKey string `koanf:"encryption_key"` // AES-256 key for encrypting secrets at rest
+	// DisableRegistration turns off self-registration through /register?org=<id>.
+	// The organization ID works as a permanent, reusable invite that every member
+	// of the organization can see, so admins who create users themselves can close it.
+	DisableRegistration bool `koanf:"disable_registration"`
 }
 
 type ServerConfig struct {
