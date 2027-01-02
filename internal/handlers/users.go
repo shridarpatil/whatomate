@@ -892,17 +892,36 @@ type MyOrganizationResponse struct {
 	Logo           string     `json:"logo,omitempty"`
 }
 
-// ListMyOrganizations returns all organizations the current user belongs to
+// ListMyOrganizations returns a page of the organizations the current user belongs to
 func (a *App) ListMyOrganizations(r *fastglue.Request) error {
 	userID, ok := r.RequestCtx.UserValue("user_id").(uuid.UUID)
 	if !ok {
 		return r.SendErrorEnvelope(fasthttp.StatusUnauthorized, "Unauthorized", nil, "")
 	}
 
+	pg := parsePagination(r)
+	search := string(r.RequestCtx.QueryArgs().Peek("search"))
+
+	query := a.DB.Model(&models.UserOrganization{}).
+		Joins("JOIN organizations ON organizations.id = user_organizations.organization_id AND organizations.deleted_at IS NULL").
+		Where("user_organizations.user_id = ?", userID)
+	if search != "" {
+		query = query.Where("organizations.name ILIKE ?", "%"+search+"%")
+	}
+
+	var total int64
+	if err := query.Count(&total).Error; err != nil {
+		a.Log.Error("Failed to count user organizations", "error", err)
+		return r.SendErrorEnvelope(fasthttp.StatusInternalServerError, "Failed to list organizations", nil, "")
+	}
+
 	var userOrgs []models.UserOrganization
-	if err := a.DB.Where("user_id = ?", userID).
+	if err := pg.Apply(query.
+		// The joined table also has an id column, which must not overwrite the membership's.
+		Select("user_organizations.*").
 		Preload("Organization").
 		Preload("Role").
+		Order("user_organizations.is_default DESC, organizations.name ASC, user_organizations.id ASC")).
 		Find(&userOrgs).Error; err != nil {
 		a.Log.Error("Failed to list user organizations", "error", err)
 		return r.SendErrorEnvelope(fasthttp.StatusInternalServerError, "Failed to list organizations", nil, "")
@@ -926,9 +945,7 @@ func (a *App) ListMyOrganizations(r *fastglue.Request) error {
 		response = append(response, item)
 	}
 
-	return r.SendEnvelope(map[string]any{
-		"organizations": response,
-	})
+	return r.SendEnvelope(listEnvelope("organizations", response, total, pg))
 }
 
 // AvailabilityRequest represents the request body for updating availability

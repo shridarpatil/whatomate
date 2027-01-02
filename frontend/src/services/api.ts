@@ -162,7 +162,8 @@ export const usersService = {
     api.put('/me/password', data),
   updateAvailability: (isAvailable: boolean) =>
     api.put('/me/availability', { is_available: isAvailable }),
-  listMyOrganizations: () => api.get('/me/organizations'),
+  listMyOrganizations: (params?: { search?: string; page?: number; limit?: number }) =>
+    api.get('/me/organizations', { params }),
 }
 
 export const apiKeysService = {
@@ -737,6 +738,7 @@ export interface Organization {
 
 export const organizationsService = {
   list: () => api.get<{ organizations: Organization[] }>('/organizations'),
+  current: () => api.get<Organization>('/organizations/current'),
   create: (data: { name: string }) => api.post('/organizations', data),
   // Members
   addMember: (data: { user_id?: string; email?: string; role_id?: string }) =>

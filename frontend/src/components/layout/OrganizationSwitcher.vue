@@ -9,6 +9,7 @@ import { toast } from '@/lib/toast'
 import { filterOptions } from '@/components/oat/combobox'
 import { Plus, Check } from '@/lib/icons'
 import { DEFAULT_LOGO } from '@/lib/org-logo'
+import { debounce } from '@/lib/utils'
 
 const { t } = useI18n()
 const organizationsStore = useOrganizationsStore()
@@ -33,6 +34,9 @@ const currentOrgId = computed(() => {
 })
 
 onMounted(async () => {
+  // The current org may not be on the first page of memberships
+  if (!isSuperAdmin.value) organizationsStore.fetchCurrentOrganization()
+
   // Fetch user's org memberships for all authenticated users
   await organizationsStore.fetchMyOrganizations()
 
@@ -61,8 +65,17 @@ const menu = ref<HTMLElement | null>(null)
 const searchInput = ref<HTMLInputElement | null>(null)
 const query = ref('')
 
-const showSearch = computed(() => orgList.value.length > SEARCH_THRESHOLD)
-const currentOrg = computed(() => orgList.value.find(o => o.id === currentOrgId.value))
+// Ordinary users only hold one page of orgs, so count all their memberships.
+const orgCount = computed(() => isSuperAdmin.value ? orgList.value.length : organizationsStore.myOrgTotal)
+const showSearch = computed(() => orgCount.value > SEARCH_THRESHOLD)
+const listLoading = computed(() => isSuperAdmin.value ? organizationsStore.loading : organizationsStore.myOrgsLoading)
+const currentOrg = computed(() => {
+  const active = organizationsStore.currentOrg
+  if (!isSuperAdmin.value && active && active.id === currentOrgId.value) {
+    return { id: active.id, name: active.name, logo: active.logo || DEFAULT_LOGO }
+  }
+  return orgList.value.find(o => o.id === currentOrgId.value)
+})
 const currentOrgName = computed(() => currentOrg.value?.name || authStore.user?.organization_name || '')
 const currentLogo = computed(() => currentOrg.value?.logo || DEFAULT_LOGO)
 const triggerLabel = computed(() => {
@@ -70,9 +83,33 @@ const triggerLabel = computed(() => {
   if (organizationsStore.loading) return t('organizations.loading')
   return t('organizations.selectPlaceholder')
 })
-const filteredOrgs = computed(() =>
-  filterOptions(orgList.value.map(o => ({ value: o.id, label: o.name, logo: o.logo })), query.value),
-)
+const filteredOrgs = computed(() => {
+  const options = orgList.value.map(o => ({ value: o.id, label: o.name, logo: o.logo }))
+  // Ordinary users' orgs are already searched by the server.
+  return isSuperAdmin.value ? filterOptions(options, query.value) : options
+})
+
+const searchMyOrgs = () => organizationsStore.fetchMyOrganizations({ search: query.value.trim() })
+const debouncedSearch = debounce(() => {
+  if (query.value.trim()) searchMyOrgs()
+}, 300)
+
+watch(() => query.value.trim(), (search) => {
+  if (isSuperAdmin.value) return
+  if (search) debouncedSearch()
+  else searchMyOrgs()
+})
+
+async function loadMore(e: Event) {
+  if (organizationsStore.myOrgsLoading) return
+  const button = e.currentTarget as HTMLElement
+  const hadFocus = document.activeElement === button
+  const loaded = orgList.value.length
+  await organizationsStore.loadMoreMyOrganizations()
+  await nextTick()
+  // The button moves down or disappears, so continue from the first new org.
+  if (hadFocus && orgList.value.length > loaded) menuItems()[loaded]?.focus()
+}
 
 function onToggle(e: Event) {
   if ((e as ToggleEvent).newState === 'closed') query.value = ''
@@ -200,8 +237,22 @@ const refreshOrgs = () => organizationsStore.refresh(isSuperAdmin.value)
             <Check v-if="org.value === currentOrgId" :size="14" aria-hidden="true" />
           </button>
           <p v-if="!filteredOrgs.length" role="status" class="text-light p-4">
-            {{ organizationsStore.loading ? t('organizations.loading') : orgList.length ? t('common.noResults') : t('organizations.none') }}
+            {{ listLoading ? t('organizations.loading') : orgCount ? t('common.noResults') : t('organizations.none') }}
           </p>
+          <p v-if="!isSuperAdmin && organizationsStore.myOrgsFailed" role="alert" class="text-light p-4">
+            {{ t('common.loadErrorDescription') }}
+          </p>
+          <button
+            v-if="!isSuperAdmin && organizationsStore.hasMoreMyOrganizations"
+            type="button"
+            role="menuitem"
+            class="ghost"
+            :aria-busy="organizationsStore.myOrgsLoading"
+            :aria-disabled="organizationsStore.myOrgsLoading"
+            @click="loadMore"
+          >
+            {{ t('common.loadMore') }}
+          </button>
         </div>
         <template v-if="canCreateOrg">
           <hr>

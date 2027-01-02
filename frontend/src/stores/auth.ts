@@ -1,6 +1,7 @@
 import { defineStore } from 'pinia'
 import { ref, computed } from 'vue'
 import { api } from '@/services/api'
+import { useOrganizationsStore } from '@/stores/organizations'
 
 export interface UserSettings {
   email_notifications?: boolean
@@ -77,6 +78,7 @@ export const useAuthStore = defineStore('auth', () => {
     // Org override is per-session: leaving it behind makes the next user on this
     // browser send X-Organization-ID for an org they may not belong to.
     localStorage.removeItem('selected_organization_id')
+    useOrganizationsStore().reset()
   }
 
   /**

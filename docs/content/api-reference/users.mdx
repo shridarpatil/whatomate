@@ -338,13 +338,29 @@ PUT /api/me/availability
 
 ## List My Organizations
 
-Retrieve all organizations the current user belongs to. Used by the organization switcher.
+Retrieve the organizations the current user belongs to, one page at a time. Used by the organization switcher.
 
 ```bash
 GET /api/me/organizations
 ```
 
+Results are ordered with the default organization first, then by name.
+
+<Aside type="note">
+  This endpoint used to return every organization at once. It now returns 50 per page by default, so API clients that need the full list must request further pages until they have `total` items.
+</Aside>
+
+### Query Parameters
+
+| Parameter | Type | Description |
+|-----------|------|-------------|
+| `page` | integer | Page number, starting at 1 |
+| `limit` | integer | Items per page, default 50, maximum 100. Values over 100 fall back to 50 |
+| `search` | string | Case-insensitive match on the organization name |
+
 ### Response
+
+`total` is the number of organizations matching the request across all pages. `page` and `limit` are the values that were applied.
 
 ```json
 {
@@ -367,7 +383,10 @@ GET /api/me/organizations
         "role_id": "uuid",
         "is_default": false
       }
-    ]
+    ],
+    "total": 2,
+    "page": 1,
+    "limit": 50
   }
 }
 ```
