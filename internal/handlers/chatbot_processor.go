@@ -1698,6 +1698,8 @@ func (a *App) saveIncomingMessage(account *models.WhatsAppAccount, contact *mode
 		return false
 	}
 
+	a.trackInboxIncoming(account, contact, &message)
+
 	// If the chatbot will handle this conversation (enabled + no active
 	// agent transfer), pre-mark the message as read so the contact-list
 	// unread badge doesn't briefly flash before the bot's reply arrives.
