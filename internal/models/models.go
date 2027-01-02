@@ -1,6 +1,7 @@
 package models
 
 import (
+	"bytes"
 	"database/sql/driver"
 	"encoding/json"
 	"errors"
@@ -32,6 +33,29 @@ func (j *JSONB) Scan(value any) error {
 		return errors.New("type assertion to []byte failed")
 	}
 	return json.Unmarshal(bytes, j)
+}
+
+// ExactJSONB is a JSONB column whose numbers are read back as json.Number
+// instead of float64, so integers above 2^53 keep every digit. It is used for
+// the answers of a WhatsApp Flow submission.
+type ExactJSONB map[string]any
+
+func (j ExactJSONB) Value() (driver.Value, error) {
+	return JSONB(j).Value()
+}
+
+func (j *ExactJSONB) Scan(value any) error {
+	if value == nil {
+		*j = nil
+		return nil
+	}
+	b, ok := value.([]byte)
+	if !ok {
+		return errors.New("type assertion to []byte failed")
+	}
+	dec := json.NewDecoder(bytes.NewReader(b))
+	dec.UseNumber()
+	return dec.Decode(j)
 }
 
 // JSONBArray is a custom type for JSONB arrays
@@ -405,7 +429,7 @@ type Message struct {
 	TemplateName      string        `gorm:"size:255" json:"template_name"`
 	TemplateParams    JSONB         `gorm:"type:jsonb" json:"template_params"`
 	InteractiveData   JSONB         `gorm:"type:jsonb" json:"interactive_data"`
-	FlowResponse      JSONB         `gorm:"type:jsonb" json:"flow_response"`
+	FlowResponse      ExactJSONB    `gorm:"type:jsonb" json:"flow_response"`
 	Status            MessageStatus `gorm:"size:20;default:'pending'" json:"status"`
 	ErrorMessage      string        `gorm:"type:text" json:"error_message"`
 	IsReply           bool          `gorm:"default:false" json:"is_reply"`
