@@ -29,6 +29,13 @@ export function getRequestHeaders(opts?: { csrf?: boolean }): Record<string, str
   return headers
 }
 
+// Endpoints whose 401 must not trigger a token refresh: on login and register
+// it means bad credentials, and refresh and logout must not loop into another
+// refresh. Listed one by one, not as the whole /auth/ prefix: /auth/ws-token
+// and /auth/switch-org are ordinary authenticated requests, and without a
+// refresh the WebSocket cannot reconnect once the access token has expired.
+const NO_REFRESH_PATHS = ['/auth/login', '/auth/register', '/auth/refresh', '/auth/logout']
+
 // Token refresh mutex — ensures only one refresh runs at a time.
 // Without this, multiple concurrent 401s each trigger a refresh, but the
 // single-use refresh token (JTI deleted from Redis) causes all but the first
@@ -91,10 +98,10 @@ export const api: HttpClient = createHttpClient({
   onError: async (error: HttpError, retry) => {
     const originalRequest = error.config
 
-    // Skip token refresh logic for auth endpoints
-    const isAuthEndpoint = originalRequest?.url?.startsWith('/auth/')
+    // Skip token refresh logic for the endpoints in NO_REFRESH_PATHS
+    const isAuthEndpoint = NO_REFRESH_PATHS.includes(originalRequest?.url ?? '')
 
-    // Handle 401 errors - try to refresh token (but not for auth endpoints)
+    // Handle 401 errors - try to refresh token (but not for those endpoints)
     if (error.response?.status === 401 && !originalRequest._retry && !isAuthEndpoint) {
       originalRequest._retry = true
 
