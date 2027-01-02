@@ -101,7 +101,7 @@ jobs:
       - name: Run golangci-lint
         uses: golangci/golangci-lint-action@v7
         with:
-          version: v2.11.4
+          version: v2.16.0
 
   build:
     runs-on: ubuntu-latest
