@@ -61,10 +61,31 @@ describe('api client', () => {
     expect(refreshes).toHaveLength(1)
   })
 
-  it('auth endpoints never refresh', async () => {
+  it('login, register and logout never refresh', async () => {
     fetchMock.mockResolvedValue(jsonRes({ message: 'no' }, 401))
-    await expect(api.post('/auth/login', {})).rejects.toMatchObject({ response: { status: 401 } })
-    expect(fetchMock).toHaveBeenCalledTimes(1)
+    for (const path of ['/auth/login', '/auth/register', '/auth/logout']) {
+      fetchMock.mockClear()
+      await expect(api.post(path, {})).rejects.toMatchObject({ response: { status: 401 } })
+      expect(fetchMock).toHaveBeenCalledTimes(1)
+    }
+  })
+
+  // The WebSocket fetches /auth/ws-token before every (re)connect. Without a
+  // refresh on its 401, the socket cannot come back once the access token has
+  // expired until some other request refreshes it.
+  it('other /auth/ endpoints refresh then retry', async () => {
+    for (const [method, path] of [['get', '/auth/ws-token'], ['post', '/auth/switch-org']] as const) {
+      fetchMock.mockReset()
+      fetchMock
+        .mockResolvedValueOnce(jsonRes({}, 401))
+        .mockResolvedValueOnce(jsonRes({}, 200))
+        .mockResolvedValueOnce(jsonRes({ data: { token: 't' } }, 200))
+      const res = method === 'get' ? await api.get(path) : await api.post(path, {})
+      expect(res.data).toEqual({ data: { token: 't' } })
+      expect(fetchMock).toHaveBeenCalledTimes(3)
+      expect(fetchMock.mock.calls[1][0]).toContain('/auth/refresh')
+      expect(fetchMock.mock.calls[2][0]).toContain(path)
+    }
   })
 
   it('failed refresh logs out', async () => {
